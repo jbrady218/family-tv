@@ -1,0 +1,8 @@
+{
+  "name": "family-tv",
+  "description": "Your own home screen on a Vizio TV",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "repo": "jbrady218/family-tv"
+}

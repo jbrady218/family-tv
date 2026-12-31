@@ -1,0 +1,266 @@
+// Runs your home screen on a Vizio TV from this computer. Nothing is installed on the TV.
+// The parts that talk to the TV (lib/) come from the Homeward project, MIT license.
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline/promises';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { SmartCast } from './lib/smartcast.js';
+import { Takeover } from './lib/takeover.js';
+import { KINDS, find } from './live.js';
+import qrcode from './lib/qrcode.cjs';
+
+/** The page's address as a code to scan. */
+const qr = (text) => { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag({ cellSize: 6, margin: 18, scalable: true }); };
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+// Your design, photos and TV pairing live here, so a newer copy of the program picks up where the last one left off.
+const DATA = process.env.FAMILY_TV_DATA || path.join(os.homedir(), 'Library', 'Application Support', 'Family TV');
+fs.mkdirSync(path.join(DATA, 'photos'), { recursive: true, mode: 0o700 });
+const SAVED = path.join(DATA, 'tv.json');
+const PORT = Number(process.env.FAMILY_TV_PORT || 8787);
+const TV_PORT = Number(process.env.FAMILY_TV_API_PORT || 7345);
+const say = (t) => console.log(t);
+const read = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return {}; } };
+const save = (o) => fs.writeFileSync(SAVED, JSON.stringify(o, null, 2), { mode: 0o600 });
+
+// Web address on the home screen -> the TV's own app. First match wins.
+const app = (name, nameSpace, appId, message = null) => ({ name, launch: { nameSpace, appId, message } });
+const APPS = [
+  ['tv.youtube.com', app('YouTube TV', 5, '3')],
+  ['youtubekids.com', { name: 'YouTube Kids' }],
+  ['youtube.com', app('YouTube', 5, '1')],
+  ['youtu.be', app('YouTube', 5, '1')],
+  ['hbomax.com', app('HBO Max', 2, '128')],
+  ['max.com', app('HBO Max', 2, '128')],
+  ['netflix.com', app('Netflix', 3, '1', 'additionalDataUrl=http%3A%2F%2Flocalhost%3A56789%2Fapps%2FNetflix%2Fdial_data%3F')],
+  ['disneyplus.com', app('Disney+', 2, '75')],
+  ['primevideo.com', app('Prime Video', 2, '4')],
+  ['amazon.com', app('Prime Video', 2, '4')],
+  ['hulu.com', app('Hulu', 2, '3')],
+  ['peacocktv.com', app('Peacock', 2, '88')],
+  ['paramountplus.com', app('Paramount+', 2, '37')],
+  ['tv.apple.com', app('Apple TV', 3, '4')],
+  ['plex.tv', app('Plex', 2, '9')],
+  ['pbskids.org', app('PBS', 2, '129')],
+  ['pbs.org', app('PBS', 2, '129')],
+  ['espn.com', app('ESPN', 2, '669')],
+  ['tubitv.com', app('Tubi', 2, '61')],
+  ['crunchyroll.com', app('Crunchyroll', 2, '481')],
+  ['starz.com', app('STARZ', 2, '151')],
+  ['amcplus.com', app('AMC+', 2, '218')],
+  ['discoveryplus.com', app('discovery+', 2, '486')],
+];
+const PACKAGES = { 'com.netflix.ninja': 'netflix.com', 'com.disney.disneyplus': 'disneyplus.com', 'com.google.android.youtube.tvkids': 'youtubekids.com', 'org.pbskids.video': 'pbskids.org', 'com.amazon.amazonvideo.livingroom': 'primevideo.com', 'com.hulu.livingroomplus': 'hulu.com', 'com.peacocktv.peacockandroid': 'peacocktv.com', 'com.cbs.ott': 'paramountplus.com', 'com.wbd.stream': 'hbomax.com', 'com.google.android.youtube.tv': 'youtube.com', 'com.google.android.youtube.tvunplugged': 'tv.youtube.com', 'com.apple.atve.androidtv.appletv': 'tv.apple.com', 'com.espn.score_center': 'espn.com', 'com.plexapp.android': 'plex.tv', 'com.tubitv': 'tubitv.com' };
+const appFor = (url) => { try { const h = new URL(url).hostname; return APPS.find(([d]) => h === d || h.endsWith('.' + d))?.[1]; } catch { return undefined; } };
+
+const mine = () => Object.values(os.networkInterfaces()).flat().filter((a) => a.family === 'IPv4' && !a.internal && /^(10|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(a.address)).map((a) => a.address);
+const answers = (host, ms = 700) => new Promise((ok) => { const s = net.connect({ host, port: TV_PORT }); const end = (v) => { s.destroy(); ok(v); }; s.setTimeout(ms, () => end(false)); s.on('connect', () => end(true)); s.on('error', () => end(false)); });
+const about = async (host) => { const t = new SmartCast({ host, port: TV_PORT }); try { return await t.deviceInfo(); } catch { return null; } finally { t.close(); } };
+
+async function findTv(known) {
+  if (known && (await answers(known, 1500)) && (await about(known))) return known;
+  say('Looking for your Vizio on the Wi-Fi...');
+  const spots = [...new Set(mine().map((a) => a.split('.').slice(0, 3).join('.')))].flatMap((n) => Array.from({ length: 254 }, (_, i) => `${n}.${i + 1}`));
+  const open = [];
+  for (let i = 0; i < spots.length; i += 64) for (const [n, yes] of (await Promise.all(spots.slice(i, i + 64).map((h) => answers(h)))).entries()) if (yes) open.push(spots[i + n]);
+  const found = [];
+  for (const host of open) { const info = await about(host); if (info) found.push({ host, model: info.MODEL_NAME || info.SYSTEM_INFO?.MODEL_NAME || 'Vizio TV' }); }
+  if (found.length < 2) return found[0]?.host;
+  found.forEach((f, i) => say(`  ${i + 1}. ${f.model}  (${f.host})`));
+  return found[Number(await ask('More than one TV. Type the number of the one you want: ')) - 1]?.host;
+}
+async function ask(q) { const r = readline.createInterface({ input: process.stdin, output: process.stdout }); try { return (await r.question(q)).trim(); } finally { r.close(); } }
+
+async function pair(host) {
+  const tv = new SmartCast({ host, port: TV_PORT, timeoutMs: 8000 });
+  try {
+    for (let n = 0; n < 3; n++) {
+      const c = await tv.startPairing(randomUUID(), 'Family TV');
+      const pin = await ask('\nYour TV is showing a code. Type it here and press Return: ');
+      try { return await tv.finishPairing(c, pin); } catch (e) { say(e.code === 'AUTH' ? 'That code did not work. Here comes a new one.' : e.message); }
+    }
+    throw new Error('Could not connect to the TV. Close this and try again.');
+  } finally { tv.close(); }
+}
+
+// Saved things, by path: design/current, design/info and adds/<id>. The first time, start from the design that came with the program.
+const DB = path.join(DATA, 'design.json');
+let docs = read(DB);
+if (!docs['design/current']) { // the first time: a design carried over from an older copy, or a blank start
+  const { design, info } = read(path.join(DATA, 'first.json'));
+  docs = { 'design/info': { json: JSON.stringify(info || {}), at: Date.now() }, ...(design ? { 'design/current': { json: JSON.stringify(design), at: Date.now() } } : {}) };
+}
+if (docs['design/info'] && docs['design/info'].rules !== 2) { // headlines saved under the old, sloppy rules
+  const info = JSON.parse(docs['design/info'].json || '{}'); for (const k of Object.keys(info)) if (/^(n\d:|m\d:|p:main:|p:more:)/.test(k)) delete info[k];
+  docs['design/info'] = { json: JSON.stringify(info), at: Date.now(), rules: 2 };
+}
+const PATHS = /^(design\/(current|info)|adds\/[\w-]{1,40})$/;
+const listeners = new Set();
+function put(p, value) {
+  if (value) docs[p] = p === 'design/info' ? { ...value, rules: 2 } : value; else delete docs[p];
+  fs.writeFileSync(DB + '.new', JSON.stringify(docs), { mode: 0o600 }); fs.renameSync(DB + '.new', DB);
+  if (p !== 'design/info') for (const l of listeners) l.write(`data: ${p}\n\n`);
+}
+
+const run = promisify(execFile);
+const VERSION = (() => { try { return fs.readFileSync(path.join(HERE, 'version.txt'), 'utf8').trim(); } catch { return 'dev'; } })();
+/** Fetches a newer version from GitHub, tries it, and only then puts it in place. The Mac starts it again by itself. */
+async function update() {
+  const { repo } = read(path.join(HERE, 'package.json')); if (!repo || VERSION === 'dev') return;
+  const web = (u, h = {}) => fetch(u, { headers: { 'User-Agent': 'family-tv', ...h }, signal: AbortSignal.timeout(60000) }).then((x) => { if (!x.ok) throw new Error(`HTTP ${x.status}`); return x; });
+  const sha = (await (await web(`https://api.github.com/repos/${repo}/commits/main`, { Accept: 'application/vnd.github.sha' })).text()).trim();
+  if (!/^[0-9a-f]{40}$/.test(sha) || sha === VERSION || sha === read(path.join(DATA, 'bad.json')).sha) return;
+  const next = path.join(DATA, 'app.new'), prev = path.join(DATA, 'app.prev'), tar = path.join(DATA, 'new.tar.gz');
+  fs.rmSync(next, { recursive: true, force: true }); fs.mkdirSync(next);
+  fs.writeFileSync(tar, Buffer.from(await (await web(`https://codeload.github.com/${repo}/tar.gz/${sha}`)).arrayBuffer()));
+  await run('tar', ['-xzf', tar, '-C', next, '--strip-components', '1']); fs.rmSync(tar);
+  fs.writeFileSync(path.join(next, 'version.txt'), sha);
+  await run(process.execPath, ['family-tv.js', '--check'], { cwd: next, timeout: 30000 });
+  fs.rmSync(prev, { recursive: true, force: true }); fs.renameSync(HERE, prev); fs.renameSync(next, HERE);
+  say(`Updated to ${sha.slice(0, 7)}.`); process.exit(0);
+}
+
+// Links to a specific show, learned by watching what the TV reports when that show is opened from Vizio's own screens.
+const LINKS = path.join(DATA, 'links.json'), links = read(LINKS);
+let teaching = null, lastApp = '';
+function noticeApp(a) {
+  const now = a ? `${a.nameSpace}/${a.appId}/${a.message}` : ''; if (now === lastApp) return; lastApp = now;
+  if (!teaching || teaching.done || !a || a.nameSpace === 4 && (a.appId === '1' || a.appId === '17')) return;
+  if (a.message && a.message.length > 3) { links[teaching.url] = { nameSpace: a.nameSpace, appId: a.appId, message: a.message }; fs.writeFileSync(LINKS, JSON.stringify(links, null, 1), { mode: 0o600 }); teaching.done = 'yes'; }
+  else teaching.done = 'no'; // the app opened, but the TV didn't say which show
+}
+
+let who = ''; // whose screen was open last on the TV, so Home comes back to it
+/** The same page for the TV and for phones. Only the TV's copy hides the editing buttons. */
+function page(tv, site) {
+  const js = (v) => JSON.stringify(v).replace(/</g, '\\u003c'), d = docs['design/current'], info = docs['design/info'];
+  const design = d && js(JSON.stringify({ ...JSON.parse(d.json), at: d.at }));
+  const head = `${tv ? '<style>[data-do=grown],[data-do=full],[data-do=edit],[data-do=plus]{display:none!important}</style>' : ''}<script>
+${tv ? `window.FAMILY_TV_SCREEN=1;window.FAMILY_TV_QR=${js(qr(site))};window.FAMILY_TV_SITE=${js(site)};${who ? `try{location.replace('#${who}')}catch(e){}` : ''}` : ''}
+window.FAMILY_TV_V=${js(VERSION)};
+${d ? `try{var old=JSON.parse(localStorage['kidstv-1']||'null');if(${tv ? 'true||' : ''}!old||!old.dirty&&(old.at||0)<=${d.at})localStorage['kidstv-1']=${design};localStorage['kidstv-info']=${js(info?.json || '{}')}}catch(e){}` : ''}
+${fs.readFileSync(path.join(HERE, 'shim.js'), 'utf8')}</script>`;
+  let html = fs.readFileSync(path.join(HERE, 'page.html'), 'utf8');
+  const swap = (a, b) => { if (!html.includes(a)) throw new Error('page.html does not match this program'); html = html.replace(a, () => b); };
+  swap('<head>', '<head>' + head);
+  swap('ask.json(ASK[w](k),{', "ask.json('',{what:w,person:{name:k.name,teams:k.teams,follow:k.follow,city:k.city,shows:k.shows.map(x=>({name:x.name}))},");
+  swap("If you found none, reply {\"name\":\"\",\"url\":\"\"}.`,{", "`,{what:'find',name:n,");
+  swap('({weather:3,event:4,games:6,scores:.5,shows:8,more:4,main:3})', '({weather:.5,event:.25,games:.5,scores:.016,shows:6,more:1,main:.25})'); // hours; these are free, so look often
+  swap("setInterval(()=>{if(view!=='home')return;", "setInterval(()=>{if(view!=='home')return;if(Date.now()%120000<15000)for(const q in bad)delete bad[q];if(!menu)need(cur);");
+  swap("Open this page while signed in to Claude.", '');
+  return html;
+}
+
+const BACKGROUND = process.argv.includes('--background'), SETUP = process.argv.includes('--setup');
+const nap = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+async function main() {
+  if (process.argv.includes('--check')) { page(true, 'http://check/'); page(false, 'http://check/'); if (Object.keys(KINDS).length < 7) throw new Error('missing parts'); return; }
+  const had = read(SAVED);
+  let host = process.env.FAMILY_TV_HOST || had.host;
+  if (BACKGROUND) { // by itself it only ever talks to the TV you set up, and waits for it. It never searches a network.
+    if (!had.token || !host) throw new Error('Not set up yet. Run start.sh once.');
+    while (!((await answers(host, 1500)) && (await about(host)))) await nap(10000);
+  } else host = await findTv(host);
+  if (!host) throw new Error('No Vizio found. Turn the TV on, stop any AirPlay, make sure this laptop is on the same Wi-Fi, and try again.');
+  const info = (await about(host)) || {};
+  const model = info.MODEL_NAME || info.SYSTEM_INFO?.MODEL_NAME || 'Vizio TV';
+  say(`Found it: ${model}, software ${info.SYSTEM_INFO?.VERSION || 'unknown'}, browser ${info.BINARIES?.conjure || 'unknown'}`);
+  let token = had.host === host || had.model === model ? had.token : null;
+  if (token) { const t = new SmartCast({ host, port: TV_PORT, authToken: token }); try { await t.currentApp(); } catch (e) { if (e.code === 'AUTH') token = null; } finally { t.close(); } }
+  if (!token && BACKGROUND) throw new Error('The TV wants a new code. Run start.sh again.');
+  if (!token) token = await pair(host);
+  save({ host, model, token });
+  if (SETUP) return say('Connected to the TV.');
+
+  const me = await new Promise((ok, no) => { const s = net.connect({ host, port: TV_PORT }, () => { const a = s.localAddress; s.destroy(); ok(a); }); s.on('error', no); });
+  const ip = me.replace('::ffff:', ''), site = `http://${ip}:${PORT}/`, home = `${site}tv`, named = os.hostname().toLowerCase();
+  const HOSTS = new Set([ip, 'localhost', '127.0.0.1', named, named.replace(/\.local$/, '') + '.local'].map((h) => `${h}:${PORT}`));
+  const tv = new SmartCast({ host, port: TV_PORT, authToken: token });
+  const look = tv.currentApp.bind(tv); tv.currentApp = async () => { const a = await look(); noticeApp(a); return a; };
+  let seen = 0;
+  const watch = new Takeover({ tv, homeUrl: home, log: (type, d) => {
+    if (type === 'takeover') { const at = Date.now(); setTimeout(() => { if (seen < at) say('The TV was asked to open your home screen but has not loaded it. If your Mac asks about incoming connections, click Allow.'); }, 12000); }
+    else if (type === 'error' || type === 'paused') say(`(${d})`);
+    else if (type === 'tv' && d === 'off') { who = ''; say('TV is off. Waiting.'); } // next time, ask who is watching
+  } });
+
+  const open = async ({ url, pkg }) => {
+    const u = pkg ? (PACKAGES[pkg] ? 'https://' + PACKAGES[pkg] : '') : String(url || '');
+    if (!/^https:\/\//.test(u)) return 'That one is not set up for this TV yet.';
+    const a = appFor(u);
+    if (a && !a.launch) return `${a.name} is not set up for this TV yet.`;
+    say(`Opening ${a ? a.name : u}`);
+    watch.appLaunching();
+    await (links[u] ? tv.launch(links[u]) : a ? tv.launch(a.launch) : tv.launchPage(u));
+    return '';
+  };
+  const server = http.createServer(async (req, res) => {
+    const send = (code, type, body) => { res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' }); res.end(body); };
+    const json = (code, v) => send(code, 'application/json', JSON.stringify(v));
+    try {
+      if (!HOSTS.has(String(req.headers.host).toLowerCase())) return send(403, 'text/plain', 'Not allowed'); // not some website pretending to be this one
+      const { pathname } = new URL(req.url, 'http://tv');
+      if (req.method === 'GET') {
+        if (pathname === '/' || pathname === '/tv') return send(200, 'text/html; charset=utf-8', page(pathname === '/tv', site));
+        if (pathname === '/shows') return send(200, 'text/html; charset=utf-8', fs.readFileSync(path.join(HERE, 'shows.html')));
+        if (pathname === '/changes') { res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' }); res.write(`data: v:${VERSION}\n\n`); listeners.add(res); const beat = setInterval(() => res.write(': hi\n\n'), 25000); req.on('close', () => { clearInterval(beat); listeners.delete(res); }); return; }
+        const pic = /^\/_blob\/([0-9a-f]{32})$/.exec(pathname)?.[1], f = pic && [DATA, HERE].map((d) => path.join(d, 'photos', pic + '.jpg')).find((x) => fs.existsSync(x));
+        if (f) { res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'max-age=86400' }); return res.end(fs.readFileSync(f)); }
+      }
+      // Only our own page can send this header, so other websites can't change things or open apps.
+      if (req.method !== 'POST' || !req.headers['x-family-tv']) return send(404, 'text/plain', 'Not found');
+      const max = pathname === '/photo' ? 15e6 : 3e6, parts = []; let size = 0;
+      for await (const c of req) { size += c.length; if (size > max) return json(413, { error: 'Too big' }); parts.push(c); }
+      const raw = Buffer.concat(parts);
+      if (pathname === '/photo') { if (raw[0] !== 0xff || raw[1] !== 0xd8) return json(400, { error: 'Not a photo' }); const id = randomBytes(16).toString('hex'); fs.writeFileSync(path.join(DATA, 'photos', id + '.jpg'), raw); return json(200, { id }); }
+      const body = JSON.parse(raw.toString('utf8') || '{}');
+      if (pathname === '/db') {
+        const p = String(body.path);
+        if (body.op === 'list' && p === 'adds') return json(200, { docs: Object.fromEntries(Object.entries(docs).filter(([k]) => k.startsWith('adds/')).map(([k, v]) => [k.slice(5), v])) });
+        if (!PATHS.test(p)) return json(400, { error: 'Unknown' });
+        if (body.op === 'get') return json(200, { doc: docs[p] || null });
+        if (body.op === 'delete') { put(p, null); return json(200, {}); }
+        if (body.op === 'set' && body.value && typeof body.value === 'object') { if (p === 'design/current') { if (!Array.isArray(JSON.parse(body.value.json).kids)) return json(400, { error: 'Not a design' }); say('Saved a change. The TV is updating.'); } put(p, body.value); return json(200, {}); }
+        return json(400, { error: 'Unknown' });
+      }
+      if (pathname === '/look') {
+        try {
+          if (body.what === 'find') return json(200, await find(String(body.name).slice(0, 80)));
+          if (!Object.hasOwn(KINDS, body.what)) return json(400, { error: 'Unknown' });
+          const k = { teams: [], follow: [], shows: [], city: '', ...body.person }, before = (() => { try { return JSON.parse(docs['design/info'].json)[`p:shows:${k.name}`]?.v; } catch { return null; } })();
+          return json(200, await KINDS[body.what](k, before));
+        } catch (e) { if (process.env.FAMILY_TV_DEBUG) say(e.stack); return json(502, { error: 'Could not look that up', code: 'none' }); }
+      }
+      if (pathname === '/teach') {
+        const shows = JSON.parse(docs['design/current']?.json || '{"kids":[]}').kids.flatMap((k) => k.shows.map((s) => ({ name: s.name, url: s.url, who: k.name, app: appFor(s.url)?.name || '', linked: !!links[s.url] })));
+        if (body.start) { const s = shows.find((x) => x.url === body.start); if (!s) return json(400, { error: 'Unknown' }); teaching = { url: s.url, name: s.name, until: Date.now() + 5 * 60e3 }; lastApp = ''; watch.standAside(5 * 60e3, `Learning ${s.name}`); await tv.launchVizioHome().catch(() => {}); }
+        if (body.forget) { delete links[body.forget]; fs.writeFileSync(LINKS, JSON.stringify(links, null, 1)); }
+        if (teaching && Date.now() > teaching.until) teaching.done ||= 'late';
+        if (body.stop || teaching?.done) { const t = teaching; teaching = null; watch.resume('done learning'); return json(200, { shows: shows.map((s) => ({ ...s, linked: !!links[s.url] })), result: t?.done, name: t?.name }); }
+        return json(200, { shows, teaching: teaching?.name });
+      }
+      if (pathname === '/who') { who = /^p-[a-z0-9-]{1,60}$/.test(body.who) ? body.who : ''; return json(200, {}); }
+      if (pathname === '/hello') { if (!seen) say(`\nYour home screen is on the TV. (${/Chrome\/\d+/.exec(body.ua)?.[0] || body.ua}, ${body.w}x${body.h}${body.errors?.length ? ', problem: ' + body.errors[0] : ''})\n\nTo change anyone's screen, open this on your phone or laptop, on the same Wi-Fi:\n\n    ${site}\n\nLeave this window open and the laptop awake. To stop, press Control and C.\n`); seen = Date.now(); return json(200, {}); }
+      if (pathname === '/open') { let msg; try { msg = await open(body); } catch (e) { say(`(${e.message})`); msg = 'The TV did not open that. Try again.'; } return json(200, { say: msg }); }
+      send(404, 'text/plain', 'Not found');
+    } catch { if (!res.headersSent) send(400, 'text/plain', 'Bad request'); }
+  });
+  await new Promise((ok, no) => server.once('error', (e) => no(e.code === 'EADDRINUSE' ? new Error('Family TV is already running in another window.') : e)).listen(PORT, ok));
+  fs.writeFileSync(path.join(DATA, 'address.txt'), site);
+  say('Opening your home screen on the TV...');
+  if (!(await tv.isOn().catch(() => false))) say('The TV is off. Turn it on and your screen will come up.');
+  else { watch.awaiting = { screen: 'ours', until: Date.now() + 5000 }; await tv.launchPage(home).catch((e) => say(`(${e.message})`)); }
+  watch.start();
+  if (BACKGROUND) { setTimeout(() => fs.rmSync(path.join(DATA, 'tries'), { force: true }), 60000); const go = () => update().catch((e) => say(`(No update: ${e.message})`)); setTimeout(go, 5000); setInterval(go, 5 * 60000); }
+  // New address after changing Wi-Fi: stop, and the Mac starts this again with the right one.
+  if (BACKGROUND && !ip.startsWith('127.')) setInterval(() => { const now = mine(); if (now.length && !now.includes(ip)) process.exit(0); }, 30000);
+  for (const s of ['SIGINT', 'SIGTERM']) process.once(s, () => { watch.stop(); tv.close(); server.closeAllConnections(); say('\nStopped. The TV is back to normal.'); process.exit(0); });
+}
+main().catch((e) => { say('\n' + e.message); process.exit(1); });
