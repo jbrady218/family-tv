@@ -208,7 +208,7 @@ ${fs.readFileSync(path.join(HERE, 'shim.js'), 'utf8')}</script>`;
   swap('<head>', '<head>' + head);
   swap('ask.json(ASK[w](k),{', "ask.json('',{what:w,person:{name:k.name,teams:k.teams,follow:k.follow,city:k.city,shows:k.shows.map(x=>({name:x.name}))},");
   swap("If you found none, reply {\"name\":\"\",\"url\":\"\"}.`,{", "`,{what:'find',name:n,");
-  swap('({weather:3,event:4,games:6,scores:.5,shows:8,more:4,main:3})', '({weather:.5,event:.25,games:.5,scores:.016,shows:6,more:1,main:.25})'); // hours; these are free, so look often
+  swap('({weather:3,event:4,games:6,scores:.5,shows:8,more:4,main:3})', '({weather:.2,event:.25,games:.5,scores:.016,shows:6,more:1,main:.25})'); // hours; these are free, so look often
   swap("setInterval(()=>{if(view!=='home')return;", "setInterval(()=>{if(view!=='home')return;if(Date.now()%120000<15000)for(const q in bad)delete bad[q];if(!menu)need(cur);");
   swap("Open this page while signed in to Claude.", '');
   return html;
