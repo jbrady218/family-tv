@@ -224,6 +224,7 @@ if (!process.argv.includes('--check')) {
     x.set = true; x.added = Date.now(); x.url = to[1]; hit = true;
     const twin = !x.pic && all.find((y) => y !== x && y.pic && setFor(y) === to); if (twin) { x.pic = twin.pic; if (twin.picAt) x.picAt = twin.picAt; }
   }
+  const dad = d?.kids?.find((k) => slugOf(k.name) === 'p-dad'); if (dad && !dad.skySet) { dad.skySet = true; dad.bg = 'sky'; hit = true; } // asked for the live sky; his photo is kept
   if (hit) put('design/current', { json: JSON.stringify(d), at: Date.now() });
   // No picture yet: use the first one found for that title.
   for (const x of all.filter((y) => y.set && !y.pic)) pictures(setFor(x)?.[0] || x.name).then(async ({ pictures: [p] }) => {
