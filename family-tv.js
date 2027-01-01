@@ -153,7 +153,7 @@ const CODES = path.join(DATA, 'codes.json'), codes = { alias: {}, base: {}, ...r
 const LAST = path.join(DATA, 'last.json'), lastShow = read(LAST); // whose screen -> the last show opened from it
 const LINKS = path.join(DATA, 'links.json'), links = read(LINKS);
 const keepCodes = () => fs.writeFileSync(CODES, JSON.stringify(codes, null, 1), { mode: 0o600 });
-let caught = null, hunt = null, lastApp = '', onNow = null, opened = null;
+let sent = '', caught = null, hunt = null, lastApp = '', onNow = null, opened = null;
 const isHome = (a) => !a || !a.appId || a.appId === '0' || (a.nameSpace === 4 && (a.appId === '1' || a.appId === '17'));
 // Some TVs report an app under a different code than the one that opens it, so go by what we last opened.
 const sign = (a) => { let h = ''; try { h = new URL(a.message).hostname; } catch {} return `${a.nameSpace}/${a.appId}/${h}`; };
@@ -175,10 +175,11 @@ function noticeApp(a) {
   if (isHome(a) || a.nameSpace === 4 && /^\{/.test(a.message || '')) return; // Vizio's own screens
   const d = domainOf(a);
   if (isPlain(a, d)) { if (hunt) hunt.plain ||= { at: Date.now(), app: APPS.find(([x]) => x === d)?.[1].name || 'An app' }; return; }
+  if (a.message === sent) return;
   if (Object.values(links).some((l) => l.message === a.message || toShow(l).message === a.message)) return; // one of ours
   caught = { id: 'c' + Date.now(), at: Date.now(), domain: d || '', a: { nameSpace: a.nameSpace, appId: a.appId, message: a.message } };
 }
-// Shows whose own page is known, so they don't have to be found on Vizio's home first.
+// Shows whose own page is known.
 const disney = (id) => ({ nameSpace: 4, appId: '75', message: `https://cd-dmgz.bamgrid.com/bbd/vizio_tv/index.html#deeplink?page=browse&id=entity-${id}` });
 const KNOWN = { 'Disney+': { 'modern family': disney('883c414c-34a3-4fcc-b50a-0ad5a184c977') } };
 // A show's web link -> how this TV opens that show. Only the ids are used.
@@ -203,17 +204,30 @@ function fromLink(text) {
   }
   return { error: 'Only links from HBO Max, Disney+ and Plex work so far.' };
 }
+// However a show was added, its saved link says where it goes. A link caught on the TV comes first.
+const linkFor = (u) => links[u] || ((l) => (l.to && !l.to.tries ? l.to : undefined))(fromLink(u));
 const plainName = (n) => String(n).trim().toLowerCase().replace(/\s+/g, ' ');
 const addressFor = (domain, name) => `https://${domain === 'tv.youtube.com' || domain === 'tv.apple.com' ? '' : 'www.'}${domain}/#${plainName(name).replace(/[^a-z0-9]+/g, '-')}`;
 const keepLinks = () => fs.writeFileSync(LINKS, JSON.stringify(links, null, 1), { mode: 0o600 });
 
-if (!process.argv.includes('--check')) { // Buttons made before a show's page was known: point them at it, once.
-  const c = docs['design/current'], d = c && JSON.parse(c.json), now = Date.now(); let hit = false;
-  for (const k of d?.kids || []) for (const x of k.shows || []) {
-    const to = x.known ? null : KNOWN['Disney+'][plainName(x.name)]; if (!to) continue;
-    x.known = true; x.added = now; x.url = addressFor('disneyplus.com', x.name); links[x.url] = to; hit = true;
+// Set up once, as asked: Modern Family opens on Disney+ and Friends on HBO Max, however they were added.
+const SET = [['modern family', 'https://www.disneyplus.com/browse/entity-883c414c-34a3-4fcc-b50a-0ad5a184c977'], ['friends', 'https://www.hbomax.com/show/52dae4c7-2ab1-4bb9-ab1c-8100fd54e2f9']];
+if (!process.argv.includes('--check')) {
+  const c = docs['design/current'], d = c && JSON.parse(c.json), all = (d?.kids || []).flatMap((k) => k.shows || []); let hit = false;
+  const setFor = (x) => SET.find(([n]) => plainName(x.name).replace(/^(link|show):? /, '').startsWith(n));
+  for (const x of all) {
+    const to = x.set ? null : setFor(x); if (!to) continue;
+    x.set = true; x.added = Date.now(); x.url = to[1]; hit = true;
+    const twin = !x.pic && all.find((y) => y !== x && y.pic && setFor(y) === to); if (twin) { x.pic = twin.pic; if (twin.picAt) x.picAt = twin.picAt; }
   }
-  if (hit) { keepLinks(); put('design/current', { json: JSON.stringify(d), at: now }); }
+  if (hit) put('design/current', { json: JSON.stringify(d), at: Date.now() });
+  // No picture yet: use the first one found for that title.
+  for (const x of all.filter((y) => y.set && !y.pic)) pictures(setFor(x)?.[0] || x.name).then(async ({ pictures: [p] }) => {
+    const r = p && await fetch(p.url, { signal: AbortSignal.timeout(20000) }), b = r?.ok && Buffer.from(await r.arrayBuffer()); if (!b || b[0] !== 0xff || b[1] !== 0xd8) return;
+    const id = randomBytes(16).toString('hex'); fs.writeFileSync(path.join(DATA, 'photos', id + '.jpg'), b);
+    const now = JSON.parse(docs['design/current'].json), y = now.kids.flatMap((k) => k.shows || []).find((q) => q.id === x.id); if (!y || y.pic) return;
+    y.pic = `/_blob/${id}`; y.added = Date.now(); put('design/current', { json: JSON.stringify(now), at: Date.now() });
+  }).catch((e) => say(`(Photo: ${e.message})`));
 }
 
 let who = ''; // whose screen was open last on the TV, so Home comes back to it
@@ -223,7 +237,7 @@ function page(tv, site) {
   const design = d && js(JSON.stringify({ ...JSON.parse(d.json), at: d.at }));
   const head = `${tv ? '<style>[data-do=grown],[data-do=full],[data-do=edit],[data-do=plus]{display:none!important}</style>' : ''}<script>
 ${tv ? `window.FAMILY_TV_SCREEN=1;window.FAMILY_TV_QR=${js(qr(site))};window.FAMILY_TV_SITE=${js(site)};${who ? `try{location.replace('#${who}')}catch(e){}` : ''}` : ''}
-window.FAMILY_TV_V=${js(VERSION)};window.FAMILY_TV_LAST=${js(lastShow)};window.FAMILY_TV_PLAIN=${js(Object.fromEntries(Object.values(lastShow).filter((u) => !links[u]).map((u) => [u, appFor(u)?.name || 'the app'])))};
+window.FAMILY_TV_V=${js(VERSION)};window.FAMILY_TV_LAST=${js(lastShow)};window.FAMILY_TV_PLAIN=${js(Object.fromEntries(Object.values(lastShow).filter((u) => !linkFor(u)).map((u) => [u, appFor(u)?.name || 'the app'])))};
 ${d ? `try{var old=JSON.parse(localStorage['kidstv-1']||'null');if(${tv ? 'true||' : ''}!old||!old.dirty&&(old.at||0)<=${d.at})localStorage['kidstv-1']=${design};localStorage['kidstv-info']=${js(info?.json || '{}')}}catch(e){}` : ''}
 ${fs.readFileSync(path.join(HERE, 'shim.js'), 'utf8')}</script>`;
   let html = fs.readFileSync(path.join(HERE, 'page.html'), 'utf8');
@@ -284,8 +298,9 @@ async function main() {
     say(`Opening ${a ? a.name : u}`);
     if (who && lastShow[who] !== u && JSON.parse(docs['design/current']?.json || '{"kids":[]}').kids.some((k) => (k.shows || []).some((s) => s.url === u))) { lastShow[who] = u; fs.writeFileSync(LAST, JSON.stringify(lastShow)); }
     watch.appLaunching();
-    opened = a && !links[u] ? { domain: APPS.find(([, x]) => x === a)?.[0], at: Date.now() } : null;
-    await (links[u] ? tv.launch(toShow(links[u])) : a ? tv.launch(a.launch) : tv.launchPage(u));
+    const to = linkFor(u); if (to) sent = toShow(to).message;
+    opened = a && !to ? { domain: APPS.find(([, x]) => x === a)?.[0], at: Date.now() } : null;
+    await (to ? tv.launch(toShow(to)) : a ? tv.launch(a.launch) : tv.launchPage(u));
     return '';
   };
   const server = http.createServer(async (req, res) => {
@@ -360,7 +375,7 @@ async function main() {
         if (caught && Date.now() - caught.at < 3 * 3600e3) { if (hunt) hunt = null; Object.assign(res, { id: caught.id, app: APPS.find(([x]) => x === caught.domain)?.[1].name || '' }); }
         else if (hunt?.plain && Date.now() - hunt.plain.at > 9000) { res.plain = hunt.plain.app; hunt = null; } // opened, and never said which show
         else if (hunt && Date.now() - hunt.at > 10 * 60e3) { res.late = true; hunt = null; }
-        res.linked = JSON.parse(docs['design/current']?.json || '{"kids":[]}').kids.flatMap((k) => (k.shows || []).filter((s) => links[s.url]).map((s) => ({ name: s.name, url: s.url, who: k.name, tries: links[s.url].tries?.length || 0, n: links[s.url].tries?.findIndex((t) => t.message === links[s.url].message) ?? 0 })));
+        res.linked = JSON.parse(docs['design/current']?.json || '{"kids":[]}').kids.flatMap((k) => (k.shows || []).filter((s) => linkFor(s.url)).map((s) => ({ name: s.name, url: s.url, who: k.name, tries: links[s.url]?.tries?.length || 0, n: links[s.url]?.tries?.findIndex((t) => t.message === links[s.url].message) ?? 0 })));
         return json(200, res);
       }
       if (pathname === '/who') { who = /^p-[a-z0-9-]{1,60}$/.test(body.who) ? body.who : ''; return json(200, {}); }
