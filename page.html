@@ -425,8 +425,9 @@ function eventHTML(k){if(!likes(k))return noLikes;const l=mainList(k)&&bigTurn(k
  bigAt=Math.min(bigAt,l.length-1);const e=l[bigAt],pic=mine(e)?.pic?ph(mine(e),'pic'):k.eventPic?ph(k,'eventPic'):eventArt(e);
  return`<div class="w event">${row(e,0,'lead',`<span class="pic">${pic}</span>${l.length>1?`<i class="dots" aria-hidden="true">${l.map((_,i)=>`<u${i===bigAt?' class="at"':''}></u>`).join('')}</i><i class="next" aria-hidden="true">${esc(whenOf(e))}</i>`:''}<b>${esc(e.title)}</b>`)}</div>`}
 // The last show this person opened from their screen, to pick up again. The app itself remembers the spot.
-function resumeHTML(k){const l=window.FAMILY_TV_LAST?.[slug(k)],x=l&&k.shows.find(s=>s.url===l);if(!x)return'<div class="w txt">The last show you open will be here</div>';
- return`<div class="w event keep"><a class="lead" href="${esc(web(x.url))}" target="_blank" rel="noopener" data-open="resume" aria-label="Keep watching ${esc(x.name)}"><span class="pic">${x.pic?ph(x,'pic'):eventArt({sport:'show',colors:[x.c,'#14171c']})}</span><b><small>Keep watching</small>${esc(x.name)}</b></a></div>`}
+// Only a linked show opens right to the show. For the rest, say plainly that it goes to the app.
+function resumeHTML(k){const l=window.FAMILY_TV_LAST?.[slug(k)],x=l&&k.shows.find(s=>s.url===l);if(!x)return'<div class="w txt">The last show you open will be here</div>';const app=window.FAMILY_TV_PLAIN?.[l],say=app?'Back to '+app:'Keep watching';
+ return`<div class="w event keep"><a class="lead" href="${esc(web(x.url))}" target="_blank" rel="noopener" data-open="resume" aria-label="${esc(say)}, ${esc(x.name)}"><span class="pic">${x.pic?ph(x,'pic'):eventArt({sport:'show',colors:[x.c,'#14171c']})}</span><b><small>${esc(say)}</small>${esc(x.name)}</b></a></div>`}
 const linkIn=t=>{t=t.trim();const m=t.match(/https?:\/\/\S+/i),u=m?m[0].replace(/^http:/i,'https:'):/^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(t)?'https://'+t:'';try{return u&&new URL(u).href}catch{return''}};
 const addShow=(o,u,n)=>{if(!o.widgets.includes('event'))o.widgets=['event',...o.widgets];return o.shows=[...o.shows,{id:'s'+Date.now(),name:n.trim()||new URL(u).hostname.replace(/^www\./,''),url:u,pic:'',c:['#7c2d8e','#0b6a94','#b3401d','#2b7a1f','#b3141d'][o.shows.length%5],hits:[]}];}
 function openAdd(link=''){$('addlink').value=link;$('addname').value='';$('add').hidden=false;$('addgo').disabled=false;$('addgo').textContent='Add it';$('addname').focus()}
@@ -807,7 +808,7 @@ function use(d){const j=JSON.parse(d.json);S={...S,...j,main:{...MAIN,...j.main}
 $('send').onclick=async()=>{$('send').disabled=true;note('Sending...');
  try{const db=await wait(cloud);if(!db)throw Error('none');
   for(const o of[S.main,...S.kids,...S.kids.flatMap(k=>k.shows)])for(const k of['photo','pic','frame','eventPic'])if(o[k]?.startsWith('data:')){const as=await wait(files);if(!as)throw Error('none');const was=o[k],up=await wait(as.upload(toBlob(was)),60000);if(o[k]===was)o[k]='/_blob/'+up.id}
-  const{dirty,at,...d}=S,json=JSON.stringify(d),t=Date.now();S.at=t;await wait(db.doc('design/current').set({json,at:t}));
+  const{dirty,at,...d}=S,json=JSON.stringify(d),t=Date.now(),from=S.at||0;S.at=t;await wait(db.doc('design/current').set({json,at:t,from}));
   const{dirty:_,at:__,...now}=S;S.dirty=JSON.stringify(now)!==json;store();note('Sent. Open this page on the other device.')}
  catch(e){note(e.message==='none'?'Sending is not available here. Open the page while signed in to Claude.':'Could not send. Check your connection and try again.')}
  $('send').disabled=false};

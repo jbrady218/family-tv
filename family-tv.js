@@ -115,13 +115,27 @@ function put(p, value) {
   if (p !== 'design/info') for (const l of listeners) l.write(`data: ${p}\n\n`);
 }
 
+/** A page opened before a show was added must not wipe that show out when it saves. */
+function keepNew(v) {
+  if (!Number.isFinite(v.from)) return;
+  const from = v.from, d = JSON.parse(v.json), now = Date.now(); delete v.from; let hit = false;
+  for (const k of JSON.parse(docs['design/current']?.json || '{"kids":[]}').kids) for (const s of k.shows || []) {
+    if (!(s.added > from)) continue;
+    const to = d.kids.find((x) => x.name === k.name); if (!to) continue;
+    const i = (to.shows ||= []).findIndex((x) => x.id === s.id); if (i >= 0 && to.shows[i].added === s.added) continue;
+    const x = { ...s, added: now + 1 }; i >= 0 ? to.shows[i] = x : to.shows.push(x); hit = true;
+  }
+  if (hit) { v.json = JSON.stringify(d); v.at = now + 1; }
+}
+
 const run = promisify(execFile);
 const VERSION = (() => { try { return fs.readFileSync(path.join(HERE, 'version.txt'), 'utf8').trim(); } catch { return 'dev'; } })();
 /** Fetches a newer version from GitHub, tries it, and only then puts it in place. The Mac starts it again by itself. */
 async function update() {
   const { repo } = read(path.join(HERE, 'package.json')); if (!repo || VERSION === 'dev') return;
   const web = (u, h = {}) => fetch(u, { headers: { 'User-Agent': 'family-tv', ...h }, signal: AbortSignal.timeout(60000) }).then((x) => { if (!x.ok) throw new Error(`HTTP ${x.status}`); return x; });
-  const sha = (await (await web(`https://api.github.com/repos/${repo}/commits/main`, { Accept: 'application/vnd.github.sha' })).text()).trim();
+  const sha = await web(`https://api.github.com/repos/${repo}/commits/main`, { Accept: 'application/vnd.github.sha' }).then((r) => r.text()).then((t) => t.trim())
+    .catch(async () => / ?([0-9a-f]{40}) refs\/heads\/main/.exec(await (await web(`https://github.com/${repo}.git/info/refs?service=git-upload-pack`)).text())?.[1] || ''); // GitHub limits the first way
   if (!/^[0-9a-f]{40}$/.test(sha) || sha === VERSION || sha === read(path.join(DATA, 'bad.json')).sha) return;
   const next = path.join(DATA, 'app.new'), prev = path.join(DATA, 'app.prev'), tar = path.join(DATA, 'new.tar.gz');
   fs.rmSync(next, { recursive: true, force: true }); fs.mkdirSync(next);
@@ -160,7 +174,7 @@ function page(tv, site) {
   const design = d && js(JSON.stringify({ ...JSON.parse(d.json), at: d.at }));
   const head = `${tv ? '<style>[data-do=grown],[data-do=full],[data-do=edit],[data-do=plus]{display:none!important}</style>' : ''}<script>
 ${tv ? `window.FAMILY_TV_SCREEN=1;window.FAMILY_TV_QR=${js(qr(site))};window.FAMILY_TV_SITE=${js(site)};${who ? `try{location.replace('#${who}')}catch(e){}` : ''}` : ''}
-window.FAMILY_TV_V=${js(VERSION)};window.FAMILY_TV_LAST=${js(lastShow)};
+window.FAMILY_TV_V=${js(VERSION)};window.FAMILY_TV_LAST=${js(lastShow)};window.FAMILY_TV_PLAIN=${js(Object.fromEntries(Object.values(lastShow).filter((u) => !links[u]).map((u) => [u, appFor(u)?.name || 'the app'])))};
 ${d ? `try{var old=JSON.parse(localStorage['kidstv-1']||'null');if(${tv ? 'true||' : ''}!old||!old.dirty&&(old.at||0)<=${d.at})localStorage['kidstv-1']=${design};localStorage['kidstv-info']=${js(info?.json || '{}')}}catch(e){}` : ''}
 ${fs.readFileSync(path.join(HERE, 'shim.js'), 'utf8')}</script>`;
   let html = fs.readFileSync(path.join(HERE, 'page.html'), 'utf8');
@@ -252,7 +266,7 @@ async function main() {
         if (!PATHS.test(p)) return json(400, { error: 'Unknown' });
         if (body.op === 'get') return json(200, { doc: docs[p] || null });
         if (body.op === 'delete') { put(p, null); return json(200, {}); }
-        if (body.op === 'set' && body.value && typeof body.value === 'object') { if (p === 'design/current') { if (!Array.isArray(JSON.parse(body.value.json).kids)) return json(400, { error: 'Not a design' }); say('Saved a change. The TV is updating.'); } put(p, body.value); return json(200, {}); }
+        if (body.op === 'set' && body.value && typeof body.value === 'object') { if (p === 'design/current') { if (!Array.isArray(JSON.parse(body.value.json).kids)) return json(400, { error: 'Not a design' }); keepNew(body.value); say('Saved a change. The TV is updating.'); } put(p, body.value); return json(200, {}); }
         return json(400, { error: 'Unknown' });
       }
       if (pathname === '/pictures') return json(200, await pictures(String(body.name || '').slice(0, 80)).catch((e) => say(`(Photos: ${e.message})`) || ({ pictures: [], error: 'Could not look for photos right now.' })));
@@ -275,14 +289,15 @@ async function main() {
         const d = JSON.parse(docs['design/current']?.json || '{"kids":[]}');
         if (pathname === '/now') return json(200, { version: VERSION.slice(0, 7), trouble, open: !!a, app: hit?.[1].name || '', apps: named.map(([, x]) => x.name), raw: onNow ? `${onNow.nameSpace}/${onNow.appId}/${onNow.message || '-'}`.slice(0, 160) : watch.tvState, people: d.kids.map((k) => k.name), last: d.kids.find((k) => 'p-' + (k.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'x') === who)?.name || '' });
         const name = String(body.name || '').trim().slice(0, 40), k = d.kids.find((x) => x.name === body.who);
-        if (!name || !k || !hit) return json(400, { error: 'Could not save that' });
+        if (!name || !k || !hit) return json(400, { error: !name ? 'Type the title first.' : !k ? 'Pick whose screen it goes on.' : 'Pick the app it is on.' });
         k.shows ||= [];
-        if (k.shows.some((x) => String(x.name).toLowerCase() === name.toLowerCase())) return json(400, { error: `${name} is already on ${k.name}'s screen.` });
+        const had = k.shows.find((x) => String(x.name).trim().toLowerCase() === name.toLowerCase()), pic = /^[0-9a-f]{32}$/.test(body.pic) ? `/_blob/${body.pic}` : ''; // saving one that is already there changes its photo and app
         const url = `https://${hit[0] === 'tv.youtube.com' || hit[0] === 'tv.apple.com' ? '' : 'www.'}${hit[0]}/#${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, exact = !!a && d0 === hit[0] && !isPlain(a, d0);
         if (exact) { links[url] = { nameSpace: a.nameSpace, appId: a.appId, message: a.message }; fs.writeFileSync(LINKS, JSON.stringify(links, null, 1), { mode: 0o600 }); }
-        k.shows.push({ id: 's' + Date.now(), name, url, pic: /^[0-9a-f]{32}$/.test(body.pic) ? `/_blob/${body.pic}` : '', c: ['#7c2d8e', '#0b6a94', '#b3401d', '#2b7a1f', '#b3141d'][k.shows.length % 5], hits: [] });
+        if (had) { if (pic) had.pic = pic; if (exact || appFor(had.url)?.name !== hit[1].name) had.url = url; had.added = Date.now(); }
+        else k.shows.push({ id: 's' + Date.now(), name, url, pic, added: Date.now(), c: ['#7c2d8e', '#0b6a94', '#b3401d', '#2b7a1f', '#b3141d'][k.shows.length % 5], hits: [] });
         put('design/current', { json: JSON.stringify(d), at: Date.now() }); say(`Saved ${name} to ${k.name}'s screen.`);
-        return json(200, { exact, app: hit[1].name });
+        return json(200, { exact, app: hit[1].name, had: !!had });
       }
       if (pathname === '/teach') {
         const shows = JSON.parse(docs['design/current']?.json || '{"kids":[]}').kids.flatMap((k) => (k.shows || []).map((s) => ({ name: s.name, url: s.url || '', who: k.name, app: appFor(s.url)?.name || '', linked: !!links[s.url] })));
