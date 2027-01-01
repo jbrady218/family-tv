@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { SmartCast } from './lib/smartcast.js';
 import { Takeover } from './lib/takeover.js';
-import { KINDS, find } from './live.js';
+import { KINDS, PICTURE, find, pictures } from './live.js';
 import qrcode from './lib/qrcode.cjs';
 
 /** The page's address as a code to scan. */
@@ -249,6 +249,12 @@ async function main() {
         if (body.op === 'delete') { put(p, null); return json(200, {}); }
         if (body.op === 'set' && body.value && typeof body.value === 'object') { if (p === 'design/current') { if (!Array.isArray(JSON.parse(body.value.json).kids)) return json(400, { error: 'Not a design' }); say('Saved a change. The TV is updating.'); } put(p, body.value); return json(200, {}); }
         return json(400, { error: 'Unknown' });
+      }
+      if (pathname === '/pictures') return json(200, await pictures(String(body.name || '').slice(0, 80)).catch(() => ({ pictures: [], error: 'Could not look for photos right now.' })));
+      if (pathname === '/picture') { // the one they chose, in full size
+        if (!PICTURE.test(String(body.url))) return json(400, { error: 'Not a picture' });
+        const r = await fetch(body.url, { signal: AbortSignal.timeout(20000) }); if (!r.ok || !/^image\//.test(r.headers.get('content-type') || '')) return json(502, { error: 'That picture would not load' });
+        const pic = Buffer.from(await r.arrayBuffer()); res.writeHead(200, { 'Content-Type': r.headers.get('content-type') }); return res.end(pic);
       }
       if (pathname === '/look') {
         try {

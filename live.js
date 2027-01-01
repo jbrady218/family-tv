@@ -174,5 +174,17 @@ async function find(name) {
   const at = [[/netflix/i, 'https://www.netflix.com/search?q='], [/disney/i, 'https://www.disneyplus.com'], [/hbo|max/i, 'https://www.hbomax.com'], [/prime/i, 'https://www.primevideo.com'], [/hulu|fx/i, 'https://www.hulu.com'], [/apple/i, 'https://tv.apple.com'], [/peacock|nbc|usa/i, 'https://www.peacocktv.com'], [/paramount|cbs/i, 'https://www.paramountplus.com']].find(([x]) => x.test(c))?.[1];
   return { name: s.name, channel: c, url: at ? at + (at.endsWith('=') ? encodeURIComponent(s.name) : '') : 'https://tv.youtube.com' };
 }
+/** Posters and wide pictures for a title, from TVmaze, to choose from. */
+const PICTURE = /^https:\/\/static\.tvmaze\.com\/[\w./-]+\.(jpe?g|png|webp)$/i;
+async function pictures(name) {
+  const found = (await get(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(name)}`, 2 * DAY)).map((x) => x.show).sort((a, b) => (norm(b.name) === norm(name)) - (norm(a.name) === norm(name))).slice(0, 4);
+  const sets = await Promise.all(found.map(async (s, i) => {
+    const all = (await get(`https://api.tvmaze.com/shows/${s.id}/images`, 2 * DAY).catch(() => [])).filter((p) => p.type !== 'typography' && PICTURE.test(p.resolutions?.original?.url || '')).sort((a, b) => b.main - a.main);
+    const wide = all.filter((p) => p.type === 'background').slice(0, i ? 1 : 4), tall = all.filter((p) => p.type !== 'background').slice(0, i ? 2 : 8 - wide.length);
+    return [...wide, ...tall].map((p) => ({ name: s.name, small: p.resolutions.medium?.url || p.resolutions.original.url, url: p.resolutions.original.url }));
+  }));
+  return { pictures: sets.flat().slice(0, 12) };
+}
+export { pictures, PICTURE };
 export const KINDS = { scores, games, shows, more, event, main, weather };
 export { find };
