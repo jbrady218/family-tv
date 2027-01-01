@@ -263,7 +263,8 @@ async function main() {
         if (pathname === '/now') return json(200, { open: !!a, app: hit?.[1].name || '', apps: named.map(([, x]) => x.name), raw: onNow ? `${onNow.nameSpace}/${onNow.appId}/${onNow.message || '-'}`.slice(0, 160) : watch.tvState, people: d.kids.map((k) => k.name), last: d.kids.find((k) => 'p-' + (k.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'x') === who)?.name || '' });
         const name = String(body.name || '').trim().slice(0, 40), k = d.kids.find((x) => x.name === body.who);
         if (!name || !k || !hit) return json(400, { error: 'Could not save that' });
-        if (k.shows.some((x) => x.name.toLowerCase() === name.toLowerCase())) return json(400, { error: `${name} is already on ${k.name}'s screen.` });
+        k.shows ||= [];
+        if (k.shows.some((x) => String(x.name).toLowerCase() === name.toLowerCase())) return json(400, { error: `${name} is already on ${k.name}'s screen.` });
         const url = `https://${hit[0] === 'tv.youtube.com' || hit[0] === 'tv.apple.com' ? '' : 'www.'}${hit[0]}/#${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, exact = !!a && d0 === hit[0] && !isPlain(a, d0);
         if (exact) { links[url] = { nameSpace: a.nameSpace, appId: a.appId, message: a.message }; fs.writeFileSync(LINKS, JSON.stringify(links, null, 1), { mode: 0o600 }); }
         k.shows.push({ id: 's' + Date.now(), name, url, pic: /^[0-9a-f]{32}$/.test(body.pic) ? `/_blob/${body.pic}` : '', c: ['#7c2d8e', '#0b6a94', '#b3401d', '#2b7a1f', '#b3141d'][k.shows.length % 5], hits: [] });
@@ -271,7 +272,7 @@ async function main() {
         return json(200, { exact, app: hit[1].name });
       }
       if (pathname === '/teach') {
-        const shows = JSON.parse(docs['design/current']?.json || '{"kids":[]}').kids.flatMap((k) => k.shows.map((s) => ({ name: s.name, url: s.url, who: k.name, app: appFor(s.url)?.name || '', linked: !!links[s.url] })));
+        const shows = JSON.parse(docs['design/current']?.json || '{"kids":[]}').kids.flatMap((k) => (k.shows || []).map((s) => ({ name: s.name, url: s.url || '', who: k.name, app: appFor(s.url)?.name || '', linked: !!links[s.url] })));
         if (body.start) { const s = shows.find((x) => x.url === body.start); if (!s) return json(400, { error: 'Unknown' }); teaching = { url: s.url, name: s.name, until: Date.now() + 5 * 60e3 }; lastApp = ''; watch.standAside(5 * 60e3, `Learning ${s.name}`); await tv.launchVizioHome().catch(() => {}); }
         if (body.forget) { delete links[body.forget]; fs.writeFileSync(LINKS, JSON.stringify(links, null, 1)); }
         if (teaching && Date.now() > teaching.until) teaching.done ||= 'late';
@@ -282,7 +283,7 @@ async function main() {
       if (pathname === '/hello') { if (!seen) say(`\nYour home screen is on the TV. (${/Chrome\/\d+/.exec(body.ua)?.[0] || body.ua}, ${body.w}x${body.h}${body.errors?.length ? ', problem: ' + body.errors[0] : ''})\n\nTo change anyone's screen, open this on your phone or laptop, on the same Wi-Fi:\n\n    ${site}\n\nLeave this window open and the laptop awake. To stop, press Control and C.\n`); seen = Date.now(); return json(200, {}); }
       if (pathname === '/open') { let msg; try { msg = await open(body); } catch (e) { say(`(${e.message})`); msg = 'The TV did not open that. Try again.'; } return json(200, { say: msg }); }
       send(404, 'text/plain', 'Not found');
-    } catch { if (!res.headersSent) send(400, 'text/plain', 'Bad request'); }
+    } catch (e) { say(`(Problem with ${req.url}: ${e.message})`); if (!res.headersSent) json(400, { error: `Something went wrong: ${e.message}` }); }
   });
   await new Promise((ok, no) => server.once('error', (e) => no(e.code === 'EADDRINUSE' ? new Error('Family TV is already running in another window.') : e)).listen(PORT, ok));
   fs.writeFileSync(path.join(DATA, 'address.txt'), site);
