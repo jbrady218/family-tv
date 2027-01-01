@@ -158,6 +158,15 @@ const isHome = (a) => !a || !a.appId || a.appId === '0' || (a.nameSpace === 4 &&
 const sign = (a) => { let h = ''; try { h = new URL(a.message).hostname; } catch {} return `${a.nameSpace}/${a.appId}/${h}`; };
 const domainOf = (a) => (isHome(a) ? undefined : codes.alias[sign(a)] || APPS.find(([, x]) => x.launch && x.launch.nameSpace === a.nameSpace && x.launch.appId === a.appId)?.[0]);
 const isPlain = (a, d) => !a.message || a.message.length < 4 || a.message === codes.base[d] || a.message === APPS.find(([x]) => x === d)?.[1].launch?.message;
+// A link to one episode plays it right away. Where the show's own id is known, open its page with the episodes instead.
+const SHOW_OF = { 'd6048c70-e160-45ce-b56e-914e1b4d36bf': '9d3f89d6-da94-4780-88d1-d12a36887992' }; // HBO Max: Harry Potter and the Philosopher's Stone
+function toShow(link) {
+  let u; try { u = new URL(link.message); } catch { return link; }
+  const show = u.hostname === 'vizio.play.max.com' && u.searchParams.get('launchpoint') === 'playback' && SHOW_OF[u.searchParams.get('assetId')];
+  if (!show) return link;
+  u.searchParams.set('launchpoint', 'detail'); u.searchParams.delete('assetId'); u.searchParams.set('entityId', show);
+  return { ...link, message: u.href };
+}
 function noticeApp(a) {
   onNow = a;
   if (opened && Date.now() - opened.at < 20000 && !isHome(a)) { const d = opened.domain; opened = null; let ch = false; if (domainOf(a) !== d) { codes.alias[sign(a)] = d; ch = true; } if (a.message && codes.base[d] !== a.message) { codes.base[d] = a.message; ch = true; } if (ch) keepCodes(); }
@@ -165,7 +174,7 @@ function noticeApp(a) {
   if (isHome(a) || a.nameSpace === 4 && /^\{/.test(a.message || '')) return; // Vizio's own screens
   const d = domainOf(a);
   if (isPlain(a, d)) { if (hunt) hunt.plain ||= { at: Date.now(), app: APPS.find(([x]) => x === d)?.[1].name || 'An app' }; return; }
-  if (Object.values(links).some((l) => l.message === a.message)) return; // one of ours
+  if (Object.values(links).some((l) => l.message === a.message || toShow(l).message === a.message)) return; // one of ours
   caught = { id: 'c' + Date.now(), at: Date.now(), domain: d || '', a: { nameSpace: a.nameSpace, appId: a.appId, message: a.message } };
 }
 const keepLinks = () => fs.writeFileSync(LINKS, JSON.stringify(links, null, 1), { mode: 0o600 });
@@ -234,7 +243,7 @@ async function main() {
     if (who && lastShow[who] !== u && JSON.parse(docs['design/current']?.json || '{"kids":[]}').kids.some((k) => (k.shows || []).some((s) => s.url === u))) { lastShow[who] = u; fs.writeFileSync(LAST, JSON.stringify(lastShow)); }
     watch.appLaunching();
     opened = a && !links[u] ? { domain: APPS.find(([, x]) => x === a)?.[0], at: Date.now() } : null;
-    await (links[u] ? tv.launch(links[u]) : a ? tv.launch(a.launch) : tv.launchPage(u));
+    await (links[u] ? tv.launch(toShow(links[u])) : a ? tv.launch(a.launch) : tv.launchPage(u));
     if (!links[u] && a?.other) setTimeout(async () => { // did it really open? If not, use the other code from now on.
       const now = await tv.currentApp().catch(() => undefined), is = (c) => now?.nameSpace === c.nameSpace && now?.appId === c.appId;
       if (now === undefined || is(a.launch)) return;
