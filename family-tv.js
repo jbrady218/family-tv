@@ -147,12 +147,12 @@ async function update() {
   say(`Updated to ${sha.slice(0, 7)}.`); process.exit(0);
 }
 
-// Links to a specific show, learned by watching what the TV reports when that show is opened from Vizio's own screens.
+// Links to a specific show. Clicking a show's picture on Vizio's home sends its app a message saying which show; this keeps that message.
 const CODES = path.join(DATA, 'codes.json'), codes = { alias: {}, base: {}, ...read(CODES) }, { prime } = codes; if (prime?.appId === PRIME.other.appId) [PRIME.launch, PRIME.other] = [PRIME.other, PRIME.launch];
 const LAST = path.join(DATA, 'last.json'), lastShow = read(LAST); // whose screen -> the last show opened from it
 const LINKS = path.join(DATA, 'links.json'), links = read(LINKS);
 const keepCodes = () => fs.writeFileSync(CODES, JSON.stringify(codes, null, 1), { mode: 0o600 });
-let teaching = null, lastApp = '', onNow = null, opened = null;
+let caught = null, hunt = null, lastApp = '', onNow = null, opened = null;
 const isHome = (a) => !a || !a.appId || a.appId === '0' || (a.nameSpace === 4 && (a.appId === '1' || a.appId === '17'));
 // Some TVs report an app under a different code than the one that opens it, so go by what we last opened.
 const sign = (a) => { let h = ''; try { h = new URL(a.message).hostname; } catch {} return `${a.nameSpace}/${a.appId}/${h}`; };
@@ -162,10 +162,13 @@ function noticeApp(a) {
   onNow = a;
   if (opened && Date.now() - opened.at < 20000 && !isHome(a)) { const d = opened.domain; opened = null; let ch = false; if (domainOf(a) !== d) { codes.alias[sign(a)] = d; ch = true; } if (a.message && codes.base[d] !== a.message) { codes.base[d] = a.message; ch = true; } if (ch) keepCodes(); }
   const now = a ? `${a.nameSpace}/${a.appId}/${a.message}` : ''; if (now === lastApp) return; lastApp = now;
-  if (!teaching || teaching.done || isHome(a)) return;
-  if (!isPlain(a, domainOf(a))) { links[teaching.url] = { nameSpace: a.nameSpace, appId: a.appId, message: a.message }; fs.writeFileSync(LINKS, JSON.stringify(links, null, 1), { mode: 0o600 }); teaching.done = 'yes'; }
-  else teaching.done = 'no'; // the app opened, but the TV didn't say which show
+  if (isHome(a) || a.nameSpace === 4 && /^\{/.test(a.message || '')) return; // Vizio's own screens
+  const d = domainOf(a);
+  if (isPlain(a, d)) { if (hunt) hunt.plain ||= { at: Date.now(), app: APPS.find(([x]) => x === d)?.[1].name || 'An app' }; return; }
+  if (Object.values(links).some((l) => l.message === a.message)) return; // one of ours
+  caught = { id: 'c' + Date.now(), at: Date.now(), domain: d || '', a: { nameSpace: a.nameSpace, appId: a.appId, message: a.message } };
 }
+const keepLinks = () => fs.writeFileSync(LINKS, JSON.stringify(links, null, 1), { mode: 0o600 });
 
 let who = ''; // whose screen was open last on the TV, so Home comes back to it
 /** The same page for the TV and for phones. Only the TV's copy hides the editing buttons. */
@@ -292,20 +295,24 @@ async function main() {
         if (!name || !k || !hit) return json(400, { error: !name ? 'Type the title first.' : !k ? 'Pick whose screen it goes on.' : 'Pick the app it is on.' });
         k.shows ||= [];
         const had = k.shows.find((x) => String(x.name).trim().toLowerCase() === name.toLowerCase()), pic = /^[0-9a-f]{32}$/.test(body.pic) ? `/_blob/${body.pic}` : ''; // saving one that is already there changes its photo and app
-        const url = `https://${hit[0] === 'tv.youtube.com' || hit[0] === 'tv.apple.com' ? '' : 'www.'}${hit[0]}/#${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, exact = !!a && d0 === hit[0] && !isPlain(a, d0);
-        if (exact) { links[url] = { nameSpace: a.nameSpace, appId: a.appId, message: a.message }; fs.writeFileSync(LINKS, JSON.stringify(links, null, 1), { mode: 0o600 }); }
+        const same = (x) => APPS.find(([y]) => y === x)?.[1].name === hit[1].name; // one app can have two addresses
+        const url = `https://${hit[0] === 'tv.youtube.com' || hit[0] === 'tv.apple.com' ? '' : 'www.'}${hit[0]}/#${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, got = body.caught && caught?.id === body.caught && (!caught.domain || same(caught.domain)) ? caught.a : a && same(d0) && !isPlain(a, d0) ? a : null, exact = !!got;
+        if (exact) { links[url] = { nameSpace: got.nameSpace, appId: got.appId, message: got.message }; keepLinks(); }
         if (had) { if (pic) had.pic = pic; if (exact || appFor(had.url)?.name !== hit[1].name) had.url = url; had.added = Date.now(); }
         else k.shows.push({ id: 's' + Date.now(), name, url, pic, added: Date.now(), c: ['#7c2d8e', '#0b6a94', '#b3401d', '#2b7a1f', '#b3141d'][k.shows.length % 5], hits: [] });
         put('design/current', { json: JSON.stringify(d), at: Date.now() }); say(`Saved ${name} to ${k.name}'s screen.`);
-        return json(200, { exact, app: hit[1].name, had: !!had });
+        return json(200, { exact, url, app: hit[1].name, had: !!had });
       }
-      if (pathname === '/teach') {
-        const shows = JSON.parse(docs['design/current']?.json || '{"kids":[]}').kids.flatMap((k) => (k.shows || []).map((s) => ({ name: s.name, url: s.url || '', who: k.name, app: appFor(s.url)?.name || '', linked: !!links[s.url] })));
-        if (body.start) { const s = shows.find((x) => x.url === body.start); if (!s) return json(400, { error: 'Unknown' }); teaching = { url: s.url, name: s.name, until: Date.now() + 5 * 60e3 }; lastApp = ''; watch.standAside(5 * 60e3, `Learning ${s.name}`); await tv.launchVizioHome().catch(() => {}); }
-        if (body.forget) { delete links[body.forget]; fs.writeFileSync(LINKS, JSON.stringify(links, null, 1)); }
-        if (teaching && Date.now() > teaching.until) teaching.done ||= 'late';
-        if (body.stop || teaching?.done) { const t = teaching; teaching = null; watch.resume('done learning'); return json(200, { shows: shows.map((s) => ({ ...s, linked: !!links[s.url] })), result: t?.done, name: t?.name }); }
-        return json(200, { shows, teaching: teaching?.name });
+      if (pathname === '/catch') { // put Vizio's home up, and wait for a show's picture to be clicked
+        if (body.start) { caught = null; lastApp = ''; hunt = { at: Date.now() }; watch.standAside(10 * 60e3, 'Waiting for a show to be picked on Vizio Home'); await tv.launchVizioHome(); return json(200, {}); }
+        if (body.stop) { hunt = null; watch.resume('stopped waiting'); return json(200, {}); }
+        if (body.forget) { delete links[body.forget]; keepLinks(); }
+        const res = { now: onNow ? `${onNow.nameSpace}/${onNow.appId}/${onNow.message || '-'}`.slice(0, 300) : '' };
+        if (caught && Date.now() - caught.at < 3 * 3600e3) { if (hunt) hunt = null; Object.assign(res, { id: caught.id, app: APPS.find(([x]) => x === caught.domain)?.[1].name || '' }); }
+        else if (hunt?.plain && Date.now() - hunt.plain.at > 9000) { res.plain = hunt.plain.app; hunt = null; } // opened, and never said which show
+        else if (hunt && Date.now() - hunt.at > 10 * 60e3) { res.late = true; hunt = null; }
+        res.linked = JSON.parse(docs['design/current']?.json || '{"kids":[]}').kids.flatMap((k) => (k.shows || []).filter((s) => links[s.url]).map((s) => ({ name: s.name, url: s.url, who: k.name })));
+        return json(200, res);
       }
       if (pathname === '/who') { who = /^p-[a-z0-9-]{1,60}$/.test(body.who) ? body.who : ''; return json(200, {}); }
       if (pathname === '/hello') { if (!seen) say(`\nYour home screen is on the TV. (${/Chrome\/\d+/.exec(body.ua)?.[0] || body.ua}, ${body.w}x${body.h}${body.errors?.length ? ', problem: ' + body.errors[0] : ''})\n\nTo change anyone's screen, open this on your phone or laptop, on the same Wi-Fi:\n\n    ${site}\n\nLeave this window open and the laptop awake. To stop, press Control and C.\n`); seen = Date.now(); return json(200, {}); }
