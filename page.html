@@ -114,6 +114,7 @@ button.show{border:3px dashed #ffffffb0!important;font-family:inherit}
 .it .w input{font-size:1em;min-height:0;height:2em;margin-top:.3em}.it .again{font-size:.9em!important;min-height:0;padding:.3em .8em}
 .it .frame{padding:0!important;aspect-ratio:auto}
 .show .badge.live{background:#c8102e;color:#fff}
+.event.keep b small{display:block;font-size:.5em;font-weight:600;opacity:.85}
 /* What the remote is on, always drawn outside the box so nothing hides it. */
 .it:focus-within{z-index:3}.event .lead:focus-visible{outline:none}.it .w.event:has(.lead:focus-visible){outline:6px solid var(--hot);outline-offset:4px}.it .games a:focus-visible{outline:4px solid var(--hot);outline-offset:-4px}.tick .g:focus-visible,.tick button:focus-visible{outline:4px solid var(--hot);outline-offset:-4px}
 .none .it .w{padding:.3em .4em!important}
@@ -270,7 +271,7 @@ let S={main:{...MAIN},extra:[],colors:{},kids:[
  {name:'Kid 3',scene:'dino',font:'comic',shape:'square',size:'S',place:'side',apps:['netflix','pbs','hulu'],widgets:['clock','todo'],todo:'Brush teeth\nPut toys away'}]};
 let mine=false;
 try{const s=JSON.parse(localStorage.getItem(KEY));if(Array.isArray(s)){S.kids=s;mine=true}else if(s&&s.kids){S={...S,...s,main:{...MAIN,...s.main}};mine=true}}catch{}
-const WORD=['event','clock','weather','games','until','note','todo','frame'];
+const WORD=['event','resume','clock','weather','games','until','note','todo','frame'];
 const fill=()=>{for(const k of S.kids)if(k.grid&&k.even===undefined)k.even=false;for(const k of S.kids)if(!k.sorted&&k.widgets){k.widgets=WORD.filter(w=>k.widgets.includes(w));k.sorted=true}for(const k of S.kids)for(const x of k.shows||[])if(x.pic?.startsWith('art:'))x.pic='';S.kids=S.kids.map(k=>k.bigFor?{...k,follow:[...new Set([...(k.follow||[]),k.bigFor])],bigFor:''}:k).map(k=>({...LOOK,shows:[],widgets:k.place==='side'?['clock']:[],plus:!!k.shows?.length,...k}))};fill();
 const save=()=>{mine=true;S.dirty=true;store()};
 const store=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch{say('Could not save. Try fewer or smaller photos.')}};
@@ -299,6 +300,7 @@ const isDone=(k,t)=>k.done?.day===stamp()&&k.done.list.includes(t);
 const WID={event:['Main event',k=>eventHTML(k)],clock:['Big clock',()=>`<div class="w"><strong class="clk">${time()}</strong><span>${day()}</span></div>`],
  weather:['Weather',k=>weatherHTML(k)],games:['Interesting for you',k=>gamesHTML(k)],
  until:['Countdown',k=>{if(!k.until)return'<div class="w txt">Pick a date for the countdown</div>';const n=daysTo(k.until),e=esc(k.untilName||'the big day');return n?`<div class="w"><strong>${n} ${n===1?'day':'days'}</strong><span>until ${e}</span></div>`:`<div class="w"><strong>Today!</strong><span>${e}</span></div>`}],
+ resume:['Keep watching',k=>resumeHTML(k)],
  note:['Note',k=>`<div class="w txt">${esc(k.note||'Your note goes here')}</div>`],
  todo:['To-do list',k=>`<div class="w todo">${k.todo.split('\n').map(t=>t.trim()).filter(Boolean).map(t=>`<button data-todo="${esc(t)}" aria-pressed="${isDone(k,t)}"><i>${isDone(k,t)?'✓':''}</i>${esc(t)}</button>`).join('')||'Add things to do'}</div>`],
  frame:['Photo',k=>k.frame?`<div class="w frame">${ph(k,'frame')}</div>`:'<div class="w txt">Choose a photo</div>']};
@@ -418,6 +420,9 @@ function eventHTML(k){if(!likes(k))return noLikes;const l=mainList(k);if(!l)retu
  const row=(e,i,cls,x)=>{const u=link(e);return u?`<a class="${cls}" href="${esc(u)}" target="_blank" rel="noopener" data-open="event${i}">${x}</a>`:`<div style="padding:0" class="${cls}">${x}</div>`};
  const e=l[0],pic=mine(e)?.pic?ph(mine(e),'pic'):k.eventPic?ph(k,'eventPic'):eventArt(e);
  return`<div class="w event">${row(e,0,'lead',`<span class="pic">${pic}</span><b>${esc(e.title)}</b>`)}</div>`}
+// The last show this person opened from their screen, to pick up again. The app itself remembers the spot.
+function resumeHTML(k){const l=window.FAMILY_TV_LAST?.[slug(k)],x=l&&k.shows.find(s=>s.url===l);if(!x)return'<div class="w txt">The last show you open will be here</div>';
+ return`<div class="w event keep"><a class="lead" href="${esc(web(x.url))}" target="_blank" rel="noopener" data-open="resume" aria-label="Keep watching ${esc(x.name)}"><span class="pic">${x.pic?ph(x,'pic'):eventArt({sport:'show',colors:[x.c,'#14171c']})}</span><b><small>Keep watching</small>${esc(x.name)}</b></a></div>`}
 const linkIn=t=>{t=t.trim();const m=t.match(/https?:\/\/\S+/i),u=m?m[0].replace(/^http:/i,'https:'):/^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(t)?'https://'+t:'';try{return u&&new URL(u).href}catch{return''}};
 const addShow=(o,u,n)=>{if(!o.widgets.includes('event'))o.widgets=['event',...o.widgets];return o.shows=[...o.shows,{id:'s'+Date.now(),name:n.trim()||new URL(u).hostname.replace(/^www\./,''),url:u,pic:'',c:['#7c2d8e','#0b6a94','#b3401d','#2b7a1f','#b3141d'][o.shows.length%5],hits:[]}];}
 function openAdd(link=''){$('addlink').value=link;$('addname').value='';$('add').hidden=false;$('addgo').disabled=false;$('addgo').textContent='Add it';$('addname').focus()}
@@ -470,7 +475,7 @@ const shows=k=>[...k.shows].sort((a,b)=>airRank(k,b)-airRank(k,a)||(k.often?rece
 const GW=32,GH=20,clampN=(v,a,b)=>Math.max(a,Math.min(b,v)),hit=(a,b)=>a[0]<b[0]+b[2]&&b[0]<a[0]+a[2]&&a[1]<b[1]+b[3]&&b[1]<a[1]+a[3];
 const kindK=x=>x.slice(0,x.indexOf(':')),idK=x=>x.slice(x.indexOf(':')+1);
 const minOf=x=>({app:[2,2],show:[2,2],wid:[4,2],sec:[3,1],hi:[5,2]}[kindK(x)]);
-const WSZ={event:[8,8],clock:[8,3],weather:[8,6],games:[8,6],until:[8,3],note:[8,3],todo:[8,5],frame:[8,5]};
+const WSZ={event:[8,8],resume:[8,4],clock:[8,3],weather:[8,6],games:[8,6],until:[8,3],note:[8,3],todo:[8,5],frame:[8,5]};
 const appsOf=k=>{const all=APPS();return k.apps.map(i=>all.find(a=>a.id===i)).filter(Boolean)};
 const keepOut=k=>{const w=k.clock&&!k.widgets.includes('clock')?8:3;return[GW-w,0,w,3]};
 const keysOf=k=>[...(k.hello.trim()?['hi:hi']:[]),...(appsOf(k).length&&k.appsTitle.trim()?['sec:apps']:[]),...appsOf(k).map(a=>'app:'+a.id),...(k.shows.length&&k.showsTitle.trim()?['sec:shows']:[]),...shows(k).map(x=>'show:'+x.id),...k.widgets.filter(w=>WID[w]).map(w=>'wid:'+w)];
@@ -518,7 +523,7 @@ const showTile=(k,x)=>{const c=k.one?k.tint:x.c||'#4b5563';return`<a class="show
 const appTile=(k,a)=>{const c=k.one?k.tint:colorOf(k,a),link=/^https:\/\//.test(a.url||''),t=link?'a':'button';return`<${t} ${link?`href="${esc(a.url)}" target="_blank" rel="noopener"`:''} data-app="${esc(a.id)}" style="--lw:${Math.max(4,...a.name.split(/\s+/).map(w=>w.length))};--ac:${esc(c)};--at:${inkOn(c)};background:${esc(c)};color:${inkOn(c)};border-radius:${SHAPES[k.shape][1]}">${esc(a.name)}</${t}>`};
 const slot=(w,k)=>`<div data-slot="${w}" style="display:contents">${WID[w][1](k)}</div>`;
 // How big each widget's words are drawn: wide and tall it is, in letters.
-const dims=(k,w)=>({clock:[14,4.6],weather:[17.5,9.4],event:[16,9.4],games:[17,10.6],until:[13,4.6],note:[Math.max(11,Math.sqrt((k.note||'Your note goes here').length)*3.1),Math.max(3,Math.sqrt((k.note||'').length)*1.25)],todo:[14,Math.max(1,k.todo.split('\n').filter(t=>t.trim()).length)*2.1+1],frame:[10,5]}[w]);
+const dims=(k,w)=>({resume:[16,7],clock:[14,4.6],weather:[17.5,9.4],event:[16,9.4],games:[17,10.6],until:[13,4.6],note:[Math.max(11,Math.sqrt((k.note||'Your note goes here').length)*3.1),Math.max(3,Math.sqrt((k.note||'').length)*1.25)],todo:[14,Math.max(1,k.todo.split('\n').filter(t=>t.trim()).length)*2.1+1],frame:[10,5]}[w]);
 const helloOf=k=>k.hello.replace('{name}',k.name||'you');
 function gridHTML(k,preview){const[tc,tv]=theme(k),z=!preview&&asleep(k),g=layoutOf(k),byId=Object.fromEntries(appsOf(k).map(a=>[a.id,a])),tick=k.ticker!=='off'&&k.teams.length;
  const inner=x=>{const t=kindK(x),i=idK(x);return t==='hi'?`<h1 class="${sh(k)}">${esc(helloOf(k))}</h1>`:t==='sec'?`<h2 class="${sh(k)}">${esc(i==='apps'?k.appsTitle:k.showsTitle)}</h2>`:t==='app'?appTile(k,byId[i]):t==='show'?showTile(k,k.shows.find(s=>s.id===i)):slot(i,k)};

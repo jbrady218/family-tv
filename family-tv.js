@@ -130,6 +130,7 @@ async function update() {
 
 // Links to a specific show, learned by watching what the TV reports when that show is opened from Vizio's own screens.
 const CODES = path.join(DATA, 'codes.json'), codes = { alias: {}, base: {}, ...read(CODES) }, { prime } = codes; if (prime?.appId === PRIME.other.appId) [PRIME.launch, PRIME.other] = [PRIME.other, PRIME.launch];
+const LAST = path.join(DATA, 'last.json'), lastShow = read(LAST); // whose screen -> the last show opened from it
 const LINKS = path.join(DATA, 'links.json'), links = read(LINKS);
 const keepCodes = () => fs.writeFileSync(CODES, JSON.stringify(codes, null, 1), { mode: 0o600 });
 let teaching = null, lastApp = '', onNow = null, opened = null;
@@ -154,7 +155,7 @@ function page(tv, site) {
   const design = d && js(JSON.stringify({ ...JSON.parse(d.json), at: d.at }));
   const head = `${tv ? '<style>[data-do=grown],[data-do=full],[data-do=edit],[data-do=plus]{display:none!important}</style>' : ''}<script>
 ${tv ? `window.FAMILY_TV_SCREEN=1;window.FAMILY_TV_QR=${js(qr(site))};window.FAMILY_TV_SITE=${js(site)};${who ? `try{location.replace('#${who}')}catch(e){}` : ''}` : ''}
-window.FAMILY_TV_V=${js(VERSION)};
+window.FAMILY_TV_V=${js(VERSION)};window.FAMILY_TV_LAST=${js(lastShow)};
 ${d ? `try{var old=JSON.parse(localStorage['kidstv-1']||'null');if(${tv ? 'true||' : ''}!old||!old.dirty&&(old.at||0)<=${d.at})localStorage['kidstv-1']=${design};localStorage['kidstv-info']=${js(info?.json || '{}')}}catch(e){}` : ''}
 ${fs.readFileSync(path.join(HERE, 'shim.js'), 'utf8')}</script>`;
   let html = fs.readFileSync(path.join(HERE, 'page.html'), 'utf8');
@@ -208,6 +209,7 @@ async function main() {
     const a = appFor(u);
     if (a && !a.launch) return `${a.name} is not set up for this TV yet.`;
     say(`Opening ${a ? a.name : u}`);
+    if (who && lastShow[who] !== u && JSON.parse(docs['design/current']?.json || '{"kids":[]}').kids.some((k) => (k.shows || []).some((s) => s.url === u))) { lastShow[who] = u; fs.writeFileSync(LAST, JSON.stringify(lastShow)); }
     watch.appLaunching();
     opened = a && !links[u] ? { domain: APPS.find(([, x]) => x === a)?.[0], at: Date.now() } : null;
     await (links[u] ? tv.launch(links[u]) : a ? tv.launch(a.launch) : tv.launchPage(u));
