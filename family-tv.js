@@ -206,7 +206,7 @@ async function main() {
     if (!links[u] && a?.other) setTimeout(async () => { // did it really open? If not, use the other code from now on.
       const now = await tv.currentApp().catch(() => undefined), is = (c) => now?.nameSpace === c.nameSpace && now?.appId === c.appId;
       if (now === undefined || is(a.launch)) return;
-      if (now && now.nameSpace !== 4) return; // they have already opened something else
+      if (now && now.nameSpace !== 4 && now.appId && now.appId !== '0') return; // they have already opened something else
       [a.launch, a.other] = [a.other, a.launch]; fs.writeFileSync(CODES, JSON.stringify({ prime: a.launch })); watch.appLaunching(); await tv.launch(a.launch).catch(() => {});
     }, 6000);
     return '';
