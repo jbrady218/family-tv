@@ -208,6 +208,9 @@ function fromLink(text) {
 const linkFor = (u) => links[u] || ((l) => (l.to && !l.to.tries ? l.to : undefined))(fromLink(u));
 const plainName = (n) => String(n).trim().toLowerCase().replace(/\s+/g, ' ');
 const addressFor = (domain, name) => `https://${domain === 'tv.youtube.com' || domain === 'tv.apple.com' ? '' : 'www.'}${domain}/#${plainName(name).replace(/[^a-z0-9]+/g, '-')}`;
+// Where each person's picture is on an app's own "Who's watching" screen: { app: { wait, down, who: { 'p-name': 1 } } }
+const SPOTS = path.join(DATA, 'spots.json'), spots = read(SPOTS);
+const slugOf = (name) => 'p-' + (String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'x');
 const keepLinks = () => fs.writeFileSync(LINKS, JSON.stringify(links, null, 1), { mode: 0o600 });
 
 // Set up once, as asked: Modern Family opens on Disney+ and Friends on HBO Max, however they were added.
@@ -290,7 +293,18 @@ async function main() {
   watch.onTakeover = () => { if (watch.lastScreen === 'ours') say(`(Came back from Vizio's home. AirPlay: ${air.last})`); };
   setInterval(() => { if (watch.tvState === 'ours') air.rest(); }, 30e3).unref(); setTimeout(() => air.rest(), 8000).unref();
 
-  const open = async ({ url, pkg }) => {
+  // Picks someone's profile in an app by pressing the remote's buttons. The TV can't say what is on
+  // its screen, so this waits a set time and counts from the first picture.
+  let picking = 0;
+  const nap = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  const pickProfile = async (name, person) => {
+    const me = ++picking, s = spots[name], n = s?.who?.[person]; if (!n) return;
+    await nap(s.wait * 1000);
+    const a = await tv.currentApp().catch(() => null); if (me !== picking || isHome(a) || watch.tvState === 'off') return;
+    for (const key of [...Array(7).fill(s.down ? 'up' : 'left'), ...Array(n - 1).fill(s.down ? 'down' : 'right'), 'ok']) { if (me !== picking) return; await tv.press(key); await nap(key === 'ok' ? 0 : 280); }
+  };
+
+  const open = async ({ url, pkg, as }) => {
     const u = pkg ? (PACKAGES[pkg] ? 'https://' + PACKAGES[pkg] : '') : String(url || '');
     if (!/^https:\/\//.test(u)) return 'That one is not set up for this TV yet.';
     const a = appFor(u);
@@ -301,6 +315,7 @@ async function main() {
     const to = linkFor(u); if (to) sent = toShow(to).message;
     opened = a && !to ? { domain: APPS.find(([, x]) => x === a)?.[0], at: Date.now() } : null;
     await (to ? tv.launch(toShow(to)) : a ? tv.launch(a.launch) : tv.launchPage(u));
+    picking++; if (a && (as || who)) pickProfile(a.name, as || who).catch((e) => say(`(Profile: ${e.message})`));
     return '';
   };
   const server = http.createServer(async (req, res) => {
@@ -363,6 +378,17 @@ async function main() {
         else k.shows.push({ id: 's' + Date.now(), name, url, pic, added: Date.now(), c: ['#7c2d8e', '#0b6a94', '#b3401d', '#2b7a1f', '#b3141d'][k.shows.length % 5], hits: [] });
         put('design/current', { json: JSON.stringify(d), at: Date.now() }); say(`Saved ${name} to ${k.name}'s screen.`);
         return json(200, { exact, tries: !!got?.tries, url, app: hit[1].name, had: !!had });
+      }
+      if (pathname === '/spots') {
+        const names = JSON.parse(docs['design/current']?.json || '{"kids":[]}').kids.map((k) => ({ name: k.name, id: slugOf(k.name) })), apps = [...new Set(APPS.filter(([, x]) => x.launch).map(([, x]) => x.name))];
+        if (body.app && !apps.includes(body.app)) return json(400, { error: 'Unknown app' });
+        if (body.app && body.who) {
+          const w = {}; for (const { id } of names) { const n = Math.floor(+body.who[id]); if (n >= 1 && n <= 8) w[id] = n; }
+          if (Object.keys(w).length) spots[body.app] = { wait: Math.max(5, Math.min(40, +body.wait || 15)), down: !!body.down, who: w }; else delete spots[body.app];
+          fs.writeFileSync(SPOTS, JSON.stringify(spots, null, 1));
+        }
+        if (body.app && body.as) return json(200, { say: await open({ url: 'https://' + APPS.find(([, x]) => x.name === body.app)[0], as: body.as }) });
+        return json(200, { names, apps, spots });
       }
       if (pathname === '/catch') { // put Vizio's home up, and wait for a show's picture to be clicked
         if (body.start) { caught = null; lastApp = ''; hunt = { at: Date.now() }; watch.standAside(10 * 60e3, 'Waiting for a show to be picked on Vizio Home'); await tv.launchVizioHome(); return json(200, {}); }
