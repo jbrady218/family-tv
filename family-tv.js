@@ -157,7 +157,7 @@ const isHome = (a) => !a || !a.appId || a.appId === '0' || (a.nameSpace === 4 &&
 // Some TVs report an app under a different code than the one that opens it, so go by what we last opened.
 const sign = (a) => { let h = ''; try { h = new URL(a.message).hostname; } catch {} return `${a.nameSpace}/${a.appId}/${h}`; };
 const domainOf = (a) => (isHome(a) ? undefined : codes.alias[sign(a)] || APPS.find(([, x]) => x.launch && x.launch.nameSpace === a.nameSpace && x.launch.appId === a.appId)?.[0]);
-const isPlain = (a, d) => !a.message || a.message.length < 4 || a.message === codes.base[d] || a.message === APPS.find(([x]) => x === d)?.[1].launch?.message;
+const isPlain = (a, d) => !a.message || a.message.length < 4 || /[#?&](page|launchpoint)=home\b/.test(a.message) || a.message === codes.base[d] || a.message === APPS.find(([x]) => x === d)?.[1].launch?.message;
 // A link to one episode plays it right away. Where the show's own id is known, open its page with the episodes instead.
 const SHOW_OF = { 'd6048c70-e160-45ce-b56e-914e1b4d36bf': '9d3f89d6-da94-4780-88d1-d12a36887992' }; // HBO Max: Harry Potter and the Philosopher's Stone
 function toShow(link) {
@@ -177,7 +177,21 @@ function noticeApp(a) {
   if (Object.values(links).some((l) => l.message === a.message || toShow(l).message === a.message)) return; // one of ours
   caught = { id: 'c' + Date.now(), at: Date.now(), domain: d || '', a: { nameSpace: a.nameSpace, appId: a.appId, message: a.message } };
 }
+// Shows whose own page is known, so they don't have to be found on Vizio's home first.
+const disney = (id) => ({ nameSpace: 4, appId: '75', message: `https://cd-dmgz.bamgrid.com/bbd/vizio_tv/index.html#deeplink?page=browse&id=entity-${id}` });
+const KNOWN = { 'Disney+': { 'modern family': disney('883c414c-34a3-4fcc-b50a-0ad5a184c977') } };
+const plainName = (n) => String(n).trim().toLowerCase().replace(/\s+/g, ' ');
+const addressFor = (domain, name) => `https://${domain === 'tv.youtube.com' || domain === 'tv.apple.com' ? '' : 'www.'}${domain}/#${plainName(name).replace(/[^a-z0-9]+/g, '-')}`;
 const keepLinks = () => fs.writeFileSync(LINKS, JSON.stringify(links, null, 1), { mode: 0o600 });
+
+if (!process.argv.includes('--check')) { // Buttons made before a show's page was known: point them at it, once.
+  const c = docs['design/current'], d = c && JSON.parse(c.json), now = Date.now(); let hit = false;
+  for (const k of d?.kids || []) for (const x of k.shows || []) {
+    const to = x.known ? null : KNOWN['Disney+'][plainName(x.name)]; if (!to) continue;
+    x.known = true; x.added = now; x.url = addressFor('disneyplus.com', x.name); links[x.url] = to; hit = true;
+  }
+  if (hit) { keepLinks(); put('design/current', { json: JSON.stringify(d), at: now }); }
+}
 
 let who = ''; // whose screen was open last on the TV, so Home comes back to it
 /** The same page for the TV and for phones. Only the TV's copy hides the editing buttons. */
@@ -299,9 +313,9 @@ async function main() {
         k.shows ||= [];
         const had = k.shows.find((x) => String(x.name).trim().toLowerCase() === name.toLowerCase()), pic = /^[0-9a-f]{32}$/.test(body.pic) ? `/_blob/${body.pic}` : ''; // saving one that is already there changes its photo and app
         const same = (x) => APPS.find(([y]) => y === x)?.[1].name === hit[1].name; // one app can have two addresses
-        const url = `https://${hit[0] === 'tv.youtube.com' || hit[0] === 'tv.apple.com' ? '' : 'www.'}${hit[0]}/#${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, got = body.caught && caught?.id === body.caught && (!caught.domain || same(caught.domain)) ? caught.a : a && same(d0) && !isPlain(a, d0) ? a : null, exact = !!got;
+        const url = addressFor(hit[0], name), got = body.caught && caught?.id === body.caught && (!caught.domain || same(caught.domain)) ? caught.a : KNOWN[hit[1].name]?.[plainName(name)] || (a && same(d0) && !isPlain(a, d0) ? a : null), exact = !!got;
         if (exact) { links[url] = { nameSpace: got.nameSpace, appId: got.appId, message: got.message }; keepLinks(); }
-        if (had) { if (pic) had.pic = pic; if (exact || appFor(had.url)?.name !== hit[1].name) had.url = url; had.added = Date.now(); }
+        if (had) { if (pic) { had.pic = pic; delete had.picAt; } if (exact || appFor(had.url)?.name !== hit[1].name) had.url = url; had.added = Date.now(); }
         else k.shows.push({ id: 's' + Date.now(), name, url, pic, added: Date.now(), c: ['#7c2d8e', '#0b6a94', '#b3401d', '#2b7a1f', '#b3141d'][k.shows.length % 5], hits: [] });
         put('design/current', { json: JSON.stringify(d), at: Date.now() }); say(`Saved ${name} to ${k.name}'s screen.`);
         return json(200, { exact, url, app: hit[1].name, had: !!had });
