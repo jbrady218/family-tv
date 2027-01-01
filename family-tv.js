@@ -11,6 +11,7 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { SmartCast } from './lib/smartcast.js';
+import { AirPlay } from './lib/airplay.js';
 import { Takeover } from './lib/takeover.js';
 import { KINDS, PICTURE, find, pictures } from './live.js';
 import qrcode from './lib/qrcode.cjs';
@@ -180,6 +181,28 @@ function noticeApp(a) {
 // Shows whose own page is known, so they don't have to be found on Vizio's home first.
 const disney = (id) => ({ nameSpace: 4, appId: '75', message: `https://cd-dmgz.bamgrid.com/bbd/vizio_tv/index.html#deeplink?page=browse&id=entity-${id}` });
 const KNOWN = { 'Disney+': { 'modern family': disney('883c414c-34a3-4fcc-b50a-0ad5a184c977') } };
+// A show's web link -> how this TV opens that show. Only the ids are used.
+const ID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+function fromLink(text) {
+  let u; try { u = new URL(String(text).trim()); } catch { return { error: 'That does not look like a link.' }; }
+  const h = u.hostname.replace(/^www\./, ''), is = (d) => h === d || h.endsWith('.' + d), id = (re) => re.exec(u.href)?.[1];
+  if (is('hbomax.com') || is('max.com')) {
+    const x = id(new RegExp(`/(?:shows?|movies?|topical|mini-series)/(?:[\\w%-]+/)?(${ID})`, 'i'));
+    return x ? { app: 'HBO Max', to: { nameSpace: 4, appId: '128', message: `https://vizio.play.max.com/?launchpoint=detail&entityId=${x}` } } : { error: "Open the show's own page on HBO Max, then copy that link." };
+  }
+  if (is('disneyplus.com')) { const x = id(new RegExp(`entity-(${ID})`, 'i')); return x ? { app: 'Disney+', to: disney(x) } : { error: "Open the show's own page on Disney+, then copy that link." }; }
+  if (is('primevideo.com') || is('amazon.com')) {
+    const x = id(new RegExp(`(amzn1\\.dv\\.gti\\.${ID})`, 'i'));
+    return x ? { app: 'Prime Video', to: { nameSpace: 3, appId: '3', message: JSON.stringify({ deepLinkParameter: `detail?gti=${x}`, 'launch-reason': 'launcher' }) } } : { error: "Prime's links don't work here yet. Use Get a show from the TV for that one." };
+  }
+  if (is('plex.tv')) {
+    const s = id(/server\/([0-9a-f]{20,64})/i), k = id(/(?:%2F|\/)library(?:%2F|\/)metadata(?:%2F|\/)(\d+)/i); if (!s || !k) return { error: 'Open the show in your own library on app.plex.tv, then copy that link.' };
+    const key = `%2Flibrary%2Fmetadata%2F${k}`, base = 'https://app.plex.tv/tv-smartcast'; // nobody has written down which one a Vizio takes
+    const tries = [`${base}#!/server/${s}/details?key=${key}`, `${base}/#!/server/${s}/details?key=${key}`, `${base}#!/libraries/${s}/unmatched/tv/${key}`, `${base}?metadataKey=${key}&server=${s}`].map((message) => ({ nameSpace: 4, appId: '9', message }));
+    return { app: 'Plex', to: { ...tries[0], tries } };
+  }
+  return { error: 'Only links from HBO Max, Disney+ and Plex work so far.' };
+}
 const plainName = (n) => String(n).trim().toLowerCase().replace(/\s+/g, ' ');
 const addressFor = (domain, name) => `https://${domain === 'tv.youtube.com' || domain === 'tv.apple.com' ? '' : 'www.'}${domain}/#${plainName(name).replace(/[^a-z0-9]+/g, '-')}`;
 const keepLinks = () => fs.writeFileSync(LINKS, JSON.stringify(links, null, 1), { mode: 0o600 });
@@ -248,6 +271,11 @@ async function main() {
     else if (type === 'tv' && d === 'off') { who = ''; say('TV is off. Waiting.'); } // next time, ask who is watching
   } });
 
+  const air = new AirPlay({ tv, host, port: Number(process.env.FAMILY_TV_AIRPLAY_PORT) || 7000 });
+  watch.casting = () => air.active();
+  watch.onTakeover = () => { if (watch.lastScreen === 'ours') say(`(Came back from Vizio's home. AirPlay: ${air.last})`); };
+  setInterval(() => { if (watch.tvState === 'ours') air.rest(); }, 30e3).unref(); setTimeout(() => air.rest(), 8000).unref();
+
   const open = async ({ url, pkg }) => {
     const u = pkg ? (PACKAGES[pkg] ? 'https://' + PACKAGES[pkg] : '') : String(url || '');
     if (!/^https:\/\//.test(u)) return 'That one is not set up for this TV yet.';
@@ -305,7 +333,8 @@ async function main() {
       }
       if (pathname === '/now' || pathname === '/add') { // what the TV has open, and saving it to someone's screen
         const a = isHome(onNow) ? null : onNow, named = [...new Map(APPS.filter(([, x]) => x.launch).map((x) => [x[1].name, x])).values()];
-        const d0 = a && domainOf(a), hit = pathname === '/add' ? named.find(([, x]) => x.name === body.app) : APPS.find(([x]) => x === d0);
+        const linked = pathname === '/add' && String(body.link || '').trim() ? fromLink(body.link) : null; if (linked?.error) return json(400, { error: linked.error });
+        const d0 = a && domainOf(a), hit = pathname === '/add' ? named.find(([, x]) => x.name === (linked?.app || body.app)) : APPS.find(([x]) => x === d0);
         const d = JSON.parse(docs['design/current']?.json || '{"kids":[]}');
         if (pathname === '/now') return json(200, { version: VERSION.slice(0, 7), trouble, open: !!a, app: hit?.[1].name || '', apps: named.map(([, x]) => x.name), raw: onNow ? `${onNow.nameSpace}/${onNow.appId}/${onNow.message || '-'}`.slice(0, 160) : watch.tvState, people: d.kids.map((k) => k.name), last: d.kids.find((k) => 'p-' + (k.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'x') === who)?.name || '' });
         const name = String(body.name || '').trim().slice(0, 40), k = d.kids.find((x) => x.name === body.who);
@@ -313,22 +342,25 @@ async function main() {
         k.shows ||= [];
         const had = k.shows.find((x) => String(x.name).trim().toLowerCase() === name.toLowerCase()), pic = /^[0-9a-f]{32}$/.test(body.pic) ? `/_blob/${body.pic}` : ''; // saving one that is already there changes its photo and app
         const same = (x) => APPS.find(([y]) => y === x)?.[1].name === hit[1].name; // one app can have two addresses
-        const url = addressFor(hit[0], name), got = body.caught && caught?.id === body.caught && (!caught.domain || same(caught.domain)) ? caught.a : KNOWN[hit[1].name]?.[plainName(name)] || (a && same(d0) && !isPlain(a, d0) ? a : null), exact = !!got;
-        if (exact) { links[url] = { nameSpace: got.nameSpace, appId: got.appId, message: got.message }; keepLinks(); }
+        const url = addressFor(hit[0], name), got = linked ? linked.to : body.caught && caught?.id === body.caught && (!caught.domain || same(caught.domain)) ? caught.a : KNOWN[hit[1].name]?.[plainName(name)] || (a && same(d0) && !isPlain(a, d0) ? a : null), exact = !!got;
+        if (exact) { links[url] = { nameSpace: got.nameSpace, appId: got.appId, message: got.message, ...(got.tries && { tries: got.tries }) }; keepLinks(); }
         if (had) { if (pic) { had.pic = pic; delete had.picAt; } if (exact || appFor(had.url)?.name !== hit[1].name) had.url = url; had.added = Date.now(); }
         else k.shows.push({ id: 's' + Date.now(), name, url, pic, added: Date.now(), c: ['#7c2d8e', '#0b6a94', '#b3401d', '#2b7a1f', '#b3141d'][k.shows.length % 5], hits: [] });
         put('design/current', { json: JSON.stringify(d), at: Date.now() }); say(`Saved ${name} to ${k.name}'s screen.`);
-        return json(200, { exact, url, app: hit[1].name, had: !!had });
+        return json(200, { exact, tries: !!got?.tries, url, app: hit[1].name, had: !!had });
       }
       if (pathname === '/catch') { // put Vizio's home up, and wait for a show's picture to be clicked
         if (body.start) { caught = null; lastApp = ''; hunt = { at: Date.now() }; watch.standAside(10 * 60e3, 'Waiting for a show to be picked on Vizio Home'); await tv.launchVizioHome(); return json(200, {}); }
         if (body.stop) { hunt = null; watch.resume('stopped waiting'); return json(200, {}); }
+        if (body.air) { watch.pause = { until: Date.now() + 3 * 3600e3, byUser: false, air: true }; say('Staying out of the way for AirPlay.'); return json(200, {}); }
+        if (body.airDone) { if (watch.pause?.air) watch.resume('AirPlay is done'); return json(200, {}); }
+        if (body.pick && links[body.pick]?.tries?.[body.n]) { const { tries } = links[body.pick]; links[body.pick] = { ...tries[body.n], tries }; keepLinks(); return json(200, { say: await open({ url: body.pick }) }); }
         if (body.forget) { delete links[body.forget]; keepLinks(); }
-        const res = { now: onNow ? `${onNow.nameSpace}/${onNow.appId}/${onNow.message || '-'}`.slice(0, 300) : '' };
+        const res = { air: !!watch.pause?.air, now: onNow ? `${onNow.nameSpace}/${onNow.appId}/${onNow.message || '-'}`.slice(0, 300) : '' };
         if (caught && Date.now() - caught.at < 3 * 3600e3) { if (hunt) hunt = null; Object.assign(res, { id: caught.id, app: APPS.find(([x]) => x === caught.domain)?.[1].name || '' }); }
         else if (hunt?.plain && Date.now() - hunt.plain.at > 9000) { res.plain = hunt.plain.app; hunt = null; } // opened, and never said which show
         else if (hunt && Date.now() - hunt.at > 10 * 60e3) { res.late = true; hunt = null; }
-        res.linked = JSON.parse(docs['design/current']?.json || '{"kids":[]}').kids.flatMap((k) => (k.shows || []).filter((s) => links[s.url]).map((s) => ({ name: s.name, url: s.url, who: k.name })));
+        res.linked = JSON.parse(docs['design/current']?.json || '{"kids":[]}').kids.flatMap((k) => (k.shows || []).filter((s) => links[s.url]).map((s) => ({ name: s.name, url: s.url, who: k.name, tries: links[s.url].tries?.length || 0, n: links[s.url].tries?.findIndex((t) => t.message === links[s.url].message) ?? 0 })));
         return json(200, res);
       }
       if (pathname === '/who') { who = /^p-[a-z0-9-]{1,60}$/.test(body.who) ? body.who : ''; return json(200, {}); }
