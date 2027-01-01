@@ -20,7 +20,7 @@
   // Only on the TV itself: open the TV's own apps, and remember whose screen is up.
   var toast = function (t) { var d = document.createElement('div'); d.textContent = t; d.style.cssText = 'position:fixed;left:50%;bottom:6%;transform:translateX(-50%);z-index:99;background:#fff;color:#16181c;font:600 24px sans-serif;padding:16px 26px;border-radius:14px'; document.body.appendChild(d); setTimeout(function () { d.remove(); }, 4500); };
   var open = function (b) { ask('/open', b).then(function (r) { if (r.say) toast(r.say); }).catch(function () { toast('The laptop is not answering.'); }); };
-  window.TV = { openUrl: function (u) { open({ url: u }); }, open: function (p) { open({ pkg: p }); } };
+  window.TV = { openUrl: function (u) { open({ url: u }); }, open: function (p) { open({ pkg: p }); }, saver: function () { open({ saver: 1 }); } };
   var last, errs = [], hello = function () { ask('/hello', { ua: navigator.userAgent, w: innerWidth, h: innerHeight, errors: errs }).catch(function () {}); };
   // A small pencil in the corner of Who's watching. Pressing it shows the code to scan, big, in the middle.
   var css = document.createElement('style');

@@ -316,7 +316,12 @@ async function main() {
 
   // An app that was on a little while ago usually doesn't ask who is watching again.
   const askedLately = (name) => Date.now() - (lastOn[name] || 0) < 30 * 60e3;
-  const open = async ({ url, pkg, as }) => {
+  const open = async ({ url, pkg, as, saver }) => {
+    if (saver) { // Vizio's free channels, one of which is just scenery
+      picking++; opened = null; say('Opening WatchFree'); watch.appLaunching(); await tv.launch({ nameSpace: 8, appId: 'watchfree' });
+      setTimeout(async () => { const a = await tv.currentApp().catch(() => null); if (a?.appId !== 'watchfree') say(`(WatchFree did not open. TV says ${a ? `${a.nameSpace}/${a.appId}` : 'nothing'})`); }, 9000);
+      return '';
+    }
     const u = pkg ? (PACKAGES[pkg] ? 'https://' + PACKAGES[pkg] : '') : String(url || '');
     if (!/^https:\/\//.test(u)) return 'That one is not set up for this TV yet.';
     const a = appFor(u);
