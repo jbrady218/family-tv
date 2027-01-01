@@ -153,6 +153,7 @@ const CODES = path.join(DATA, 'codes.json'), codes = { alias: {}, base: {}, ...r
 const LAST = path.join(DATA, 'last.json'), lastShow = read(LAST); // whose screen -> the last show opened from it
 const LINKS = path.join(DATA, 'links.json'), links = read(LINKS);
 const keepCodes = () => fs.writeFileSync(CODES, JSON.stringify(codes, null, 1), { mode: 0o600 });
+const lastOn = {}; // app -> when it was last on the screen
 let sent = '', caught = null, hunt = null, lastApp = '', onNow = null, opened = null;
 const isHome = (a) => !a || !a.appId || a.appId === '0' || (a.nameSpace === 4 && (a.appId === '1' || a.appId === '17'));
 // Some TVs report an app under a different code than the one that opens it, so go by what we last opened.
@@ -169,7 +170,7 @@ function toShow(link) {
   return { ...link, message: u.href };
 }
 function noticeApp(a) {
-  onNow = a;
+  onNow = a; const on = APPS.find(([x]) => x === domainOf(a))?.[1].name; if (on) lastOn[on] = Date.now();
   if (opened && Date.now() - opened.at < 20000 && !isHome(a)) { const d = opened.domain; opened = null; let ch = false; if (domainOf(a) !== d) { codes.alias[sign(a)] = d; ch = true; } if (a.message && codes.base[d] !== a.message) { codes.base[d] = a.message; ch = true; } if (ch) keepCodes(); }
   const now = a ? `${a.nameSpace}/${a.appId}/${a.message}` : ''; if (now === lastApp) return; lastApp = now;
   if (isHome(a) || a.nameSpace === 4 && /^\{/.test(a.message || '')) return; // Vizio's own screens
@@ -233,6 +234,15 @@ if (!process.argv.includes('--check')) {
   }).catch((e) => say(`(Photo: ${e.message})`));
 }
 
+if (!process.argv.includes('--check') && !spots.set) { // This family's places in each app, filled in once. Everything can be changed on the phone page.
+  const ids = (JSON.parse(docs['design/current']?.json || '{"kids":[]}').kids || []).map((k) => slugOf(k.name)), kids = ids.filter((x) => x !== 'p-dad' && x !== 'p-mom');
+  if (ids.length === 4 && kids.length === 2) {
+    const fill = (app, down, a, b, dad, mom) => { spots[app] ||= { wait: 15, down, who: { ...(a && { [kids[0]]: a }), ...(b && { [kids[1]]: b }), 'p-dad': dad, 'p-mom': mom } }; };
+    fill('Disney+', false, 1, 2, 3, 4); fill('Prime Video', true, 5, 5, 1, 2); fill('HBO Max', false, 0, 0, 1, 2);
+    spots.set = true; fs.writeFileSync(SPOTS, JSON.stringify(spots, null, 1));
+  }
+}
+
 let who = ''; // whose screen was open last on the TV, so Home comes back to it
 /** The same page for the TV and for phones. Only the TV's copy hides the editing buttons. */
 function page(tv, site) {
@@ -285,7 +295,7 @@ async function main() {
   const watch = new Takeover({ tv, homeUrl: home, log: (type, d) => {
     if (type === 'takeover') { const at = Date.now(); setTimeout(() => { if (seen < at) say('The TV was asked to open your home screen but has not loaded it. If your Mac asks about incoming connections, click Allow.'); }, 12000); }
     else if (type === 'error' || type === 'paused') say(`(${d})`);
-    else if (type === 'tv' && d === 'off') { who = ''; say('TV is off. Waiting.'); } // next time, ask who is watching
+    else if (type === 'tv' && d === 'off') { who = ''; for (const k in lastOn) delete lastOn[k]; say('TV is off. Waiting.'); } // next time, ask who is watching
   } });
 
   const air = new AirPlay({ tv, host, port: Number(process.env.FAMILY_TV_AIRPLAY_PORT) || 7000 });
@@ -304,18 +314,20 @@ async function main() {
     for (const key of [...Array(7).fill(s.down ? 'up' : 'left'), ...Array(n - 1).fill(s.down ? 'down' : 'right'), 'ok']) { if (me !== picking) return; await tv.press(key); await nap(key === 'ok' ? 0 : 280); }
   };
 
+  // An app that was on a little while ago usually doesn't ask who is watching again.
+  const askedLately = (name) => Date.now() - (lastOn[name] || 0) < 30 * 60e3;
   const open = async ({ url, pkg, as }) => {
     const u = pkg ? (PACKAGES[pkg] ? 'https://' + PACKAGES[pkg] : '') : String(url || '');
     if (!/^https:\/\//.test(u)) return 'That one is not set up for this TV yet.';
     const a = appFor(u);
     if (a && !a.launch) return `${a.name} is not set up for this TV yet.`;
-    say(`Opening ${a ? a.name : u}`);
+    say(`Opening ${a ? a.name : u}`); const lately = a && askedLately(a.name);
     if (who && lastShow[who] !== u && JSON.parse(docs['design/current']?.json || '{"kids":[]}').kids.some((k) => (k.shows || []).some((s) => s.url === u))) { lastShow[who] = u; fs.writeFileSync(LAST, JSON.stringify(lastShow)); }
     watch.appLaunching();
     const to = linkFor(u); if (to) sent = toShow(to).message;
     opened = a && !to ? { domain: APPS.find(([, x]) => x === a)?.[0], at: Date.now() } : null;
     await (to ? tv.launch(toShow(to)) : a ? tv.launch(a.launch) : tv.launchPage(u));
-    picking++; if (a && (as || who)) pickProfile(a.name, as || who).catch((e) => say(`(Profile: ${e.message})`));
+    picking++; if (a && (as || (who && !lately))) pickProfile(a.name, as || who).catch((e) => say(`(Profile: ${e.message})`));
     return '';
   };
   const server = http.createServer(async (req, res) => {
