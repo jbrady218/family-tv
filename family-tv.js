@@ -32,8 +32,8 @@ const save = (o) => fs.writeFileSync(SAVED, JSON.stringify(o, null, 2), { mode: 
 
 // Web address on the home screen -> the TV's own app. First match wins.
 const app = (name, nameSpace, appId, message = null) => ({ name, launch: { nameSpace, appId, message } });
-// Prime Video's code depends on the TV: newer sets use 3/3, older ones 2/4. The wrong one can jump to an HDMI input.
-const PRIME = { name: 'Prime Video', launch: { nameSpace: 3, appId: '3', message: null }, other: { nameSpace: 2, appId: '4', message: null } };
+// Newer Vizio sets, this one included, open Prime Video with 3/3.
+const PRIME = { name: 'Prime Video', launch: { nameSpace: 3, appId: '3', message: null } }; // not 2/4: on newer TVs that lands on an HDMI input
 const APPS = [
   ['tv.youtube.com', app('YouTube TV', 5, '3')],
   ['youtubekids.com', { name: 'YouTube Kids' }],
@@ -148,7 +148,7 @@ async function update() {
 }
 
 // Links to a specific show. Clicking a show's picture on Vizio's home sends its app a message saying which show; this keeps that message.
-const CODES = path.join(DATA, 'codes.json'), codes = { alias: {}, base: {}, ...read(CODES) }, { prime } = codes; if (prime?.appId === PRIME.other.appId) [PRIME.launch, PRIME.other] = [PRIME.other, PRIME.launch];
+const CODES = path.join(DATA, 'codes.json'), codes = { alias: {}, base: {}, ...read(CODES) }; delete codes.prime;
 const LAST = path.join(DATA, 'last.json'), lastShow = read(LAST); // whose screen -> the last show opened from it
 const LINKS = path.join(DATA, 'links.json'), links = read(LINKS);
 const keepCodes = () => fs.writeFileSync(CODES, JSON.stringify(codes, null, 1), { mode: 0o600 });
@@ -244,12 +244,6 @@ async function main() {
     watch.appLaunching();
     opened = a && !links[u] ? { domain: APPS.find(([, x]) => x === a)?.[0], at: Date.now() } : null;
     await (links[u] ? tv.launch(toShow(links[u])) : a ? tv.launch(a.launch) : tv.launchPage(u));
-    if (!links[u] && a?.other) setTimeout(async () => { // did it really open? If not, use the other code from now on.
-      const now = await tv.currentApp().catch(() => undefined), is = (c) => now?.nameSpace === c.nameSpace && now?.appId === c.appId;
-      if (now === undefined || is(a.launch)) return;
-      if (now && now.nameSpace !== 4 && now.appId && now.appId !== '0') return; // they have already opened something else
-      [a.launch, a.other] = [a.other, a.launch]; codes.prime = a.launch; keepCodes(); watch.appLaunching(); await tv.launch(a.launch).catch(() => {});
-    }, 6000);
     return '';
   };
   const server = http.createServer(async (req, res) => {
