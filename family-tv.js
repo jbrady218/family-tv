@@ -129,14 +129,21 @@ async function update() {
 }
 
 // Links to a specific show, learned by watching what the TV reports when that show is opened from Vizio's own screens.
-const CODES = path.join(DATA, 'codes.json'), { prime } = read(CODES); if (prime?.appId === PRIME.other.appId) [PRIME.launch, PRIME.other] = [PRIME.other, PRIME.launch];
+const CODES = path.join(DATA, 'codes.json'), codes = { alias: {}, base: {}, ...read(CODES) }, { prime } = codes; if (prime?.appId === PRIME.other.appId) [PRIME.launch, PRIME.other] = [PRIME.other, PRIME.launch];
 const LINKS = path.join(DATA, 'links.json'), links = read(LINKS);
-let teaching = null, lastApp = '', onNow = null;
+const keepCodes = () => fs.writeFileSync(CODES, JSON.stringify(codes, null, 1), { mode: 0o600 });
+let teaching = null, lastApp = '', onNow = null, opened = null;
+const isHome = (a) => !a || !a.appId || a.appId === '0' || (a.nameSpace === 4 && (a.appId === '1' || a.appId === '17'));
+// Some TVs report an app under a different code than the one that opens it, so go by what we last opened.
+const sign = (a) => { let h = ''; try { h = new URL(a.message).hostname; } catch {} return `${a.nameSpace}/${a.appId}/${h}`; };
+const domainOf = (a) => (isHome(a) ? undefined : codes.alias[sign(a)] || APPS.find(([, x]) => x.launch && x.launch.nameSpace === a.nameSpace && x.launch.appId === a.appId)?.[0]);
+const isPlain = (a, d) => !a.message || a.message.length < 4 || a.message === codes.base[d] || a.message === APPS.find(([x]) => x === d)?.[1].launch?.message;
 function noticeApp(a) {
   onNow = a;
+  if (opened && Date.now() - opened.at < 20000 && !isHome(a)) { const d = opened.domain; opened = null; let ch = false; if (domainOf(a) !== d) { codes.alias[sign(a)] = d; ch = true; } if (a.message && codes.base[d] !== a.message) { codes.base[d] = a.message; ch = true; } if (ch) keepCodes(); }
   const now = a ? `${a.nameSpace}/${a.appId}/${a.message}` : ''; if (now === lastApp) return; lastApp = now;
-  if (!teaching || teaching.done || !a || a.nameSpace === 4 && (a.appId === '1' || a.appId === '17')) return;
-  if (a.message && a.message.length > 3) { links[teaching.url] = { nameSpace: a.nameSpace, appId: a.appId, message: a.message }; fs.writeFileSync(LINKS, JSON.stringify(links, null, 1), { mode: 0o600 }); teaching.done = 'yes'; }
+  if (!teaching || teaching.done || isHome(a)) return;
+  if (!isPlain(a, domainOf(a))) { links[teaching.url] = { nameSpace: a.nameSpace, appId: a.appId, message: a.message }; fs.writeFileSync(LINKS, JSON.stringify(links, null, 1), { mode: 0o600 }); teaching.done = 'yes'; }
   else teaching.done = 'no'; // the app opened, but the TV didn't say which show
 }
 
@@ -202,12 +209,13 @@ async function main() {
     if (a && !a.launch) return `${a.name} is not set up for this TV yet.`;
     say(`Opening ${a ? a.name : u}`);
     watch.appLaunching();
+    opened = a && !links[u] ? { domain: APPS.find(([, x]) => x === a)?.[0], at: Date.now() } : null;
     await (links[u] ? tv.launch(links[u]) : a ? tv.launch(a.launch) : tv.launchPage(u));
     if (!links[u] && a?.other) setTimeout(async () => { // did it really open? If not, use the other code from now on.
       const now = await tv.currentApp().catch(() => undefined), is = (c) => now?.nameSpace === c.nameSpace && now?.appId === c.appId;
       if (now === undefined || is(a.launch)) return;
       if (now && now.nameSpace !== 4 && now.appId && now.appId !== '0') return; // they have already opened something else
-      [a.launch, a.other] = [a.other, a.launch]; fs.writeFileSync(CODES, JSON.stringify({ prime: a.launch })); watch.appLaunching(); await tv.launch(a.launch).catch(() => {});
+      [a.launch, a.other] = [a.other, a.launch]; codes.prime = a.launch; keepCodes(); watch.appLaunching(); await tv.launch(a.launch).catch(() => {});
     }, 6000);
     return '';
   };
@@ -249,15 +257,16 @@ async function main() {
         } catch (e) { if (process.env.FAMILY_TV_DEBUG) say(e.stack); return json(502, { error: 'Could not look that up', code: 'none' }); }
       }
       if (pathname === '/now' || pathname === '/add') { // what the TV has open, and saving it to someone's screen
-        const a = onNow && onNow.nameSpace !== 4 ? onNow : null, hit = a && APPS.find(([, x]) => x.launch && x.launch.nameSpace === a.nameSpace && x.launch.appId === a.appId);
+        const a = isHome(onNow) ? null : onNow, named = [...new Map(APPS.filter(([, x]) => x.launch).map((x) => [x[1].name, x])).values()];
+        const d0 = a && domainOf(a), hit = pathname === '/add' ? named.find(([, x]) => x.name === body.app) : APPS.find(([x]) => x === d0);
         const d = JSON.parse(docs['design/current']?.json || '{"kids":[]}');
-        if (pathname === '/now') return json(200, { open: !!a, app: hit?.[1].name || '', people: d.kids.map((k) => k.name), last: d.kids.find((k) => 'p-' + (k.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'x') === who)?.name || '' });
+        if (pathname === '/now') return json(200, { open: !!a, app: hit?.[1].name || '', apps: named.map(([, x]) => x.name), raw: onNow ? `${onNow.nameSpace}/${onNow.appId}/${onNow.message || '-'}`.slice(0, 160) : watch.tvState, people: d.kids.map((k) => k.name), last: d.kids.find((k) => 'p-' + (k.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'x') === who)?.name || '' });
         const name = String(body.name || '').trim().slice(0, 40), k = d.kids.find((x) => x.name === body.who);
         if (!name || !k || !hit) return json(400, { error: 'Could not save that' });
         if (k.shows.some((x) => x.name.toLowerCase() === name.toLowerCase())) return json(400, { error: `${name} is already on ${k.name}'s screen.` });
-        const url = `https://${hit[0] === 'tv.youtube.com' || hit[0] === 'tv.apple.com' ? '' : 'www.'}${hit[0]}/#${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, exact = !!(a.message && a.message.length > 3 && a.message !== hit[1].launch.message);
+        const url = `https://${hit[0] === 'tv.youtube.com' || hit[0] === 'tv.apple.com' ? '' : 'www.'}${hit[0]}/#${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, exact = !!a && d0 === hit[0] && !isPlain(a, d0);
         if (exact) { links[url] = { nameSpace: a.nameSpace, appId: a.appId, message: a.message }; fs.writeFileSync(LINKS, JSON.stringify(links, null, 1), { mode: 0o600 }); }
-        k.shows.push({ id: 's' + Date.now(), name, url, pic: '', c: ['#7c2d8e', '#0b6a94', '#b3401d', '#2b7a1f', '#b3141d'][k.shows.length % 5], hits: [] });
+        k.shows.push({ id: 's' + Date.now(), name, url, pic: /^[0-9a-f]{32}$/.test(body.pic) ? `/_blob/${body.pic}` : '', c: ['#7c2d8e', '#0b6a94', '#b3401d', '#2b7a1f', '#b3141d'][k.shows.length % 5], hits: [] });
         put('design/current', { json: JSON.stringify(d), at: Date.now() }); say(`Saved ${name} to ${k.name}'s screen.`);
         return json(200, { exact, app: hit[1].name });
       }

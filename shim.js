@@ -14,7 +14,7 @@
   var es = new EventSource('/changes');
   es.onmessage = function (e) { if (e.data.indexOf('v:') === 0) { if (e.data.slice(2) !== window.FAMILY_TV_V && (window.FAMILY_TV_SCREEN || !document.querySelector('#set:not([hidden])'))) location.reload(); return; } watchers.forEach(function (w) { if (e.data.indexOf(w[0]) === 0) w[1](); }); };
   if (!window.FAMILY_TV_SCREEN) { // on a phone: a way to teach the TV where a show is
-    setInterval(function () { var p = document.querySelector('#live .picks'); if (!p || p.querySelector('.teach')) return; var a = document.createElement('a'); a.className = 'plain teach'; a.href = '/shows'; a.textContent = 'Save a show'; a.style.textDecoration = 'none'; p.appendChild(a); }, 300);
+    setInterval(function () { var p = document.querySelector('#live .picks'); if (!p || p.querySelector('.teach')) return; var a = document.createElement('a'); a.className = 'plain teach'; a.href = '/shows'; a.textContent = 'Add show'; a.style.textDecoration = 'none'; p.appendChild(a); }, 300);
     return;
   }
   // Only on the TV itself: open the TV's own apps, and remember whose screen is up.

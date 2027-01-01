@@ -22,7 +22,9 @@ const LEAGUES = [
   ['soccer/eng.1', 'EPL', 'soccer', /^(english )?premier league$|^epl$/], ['soccer/usa.1', 'MLS', 'soccer', /^mls$|^major league soccer$/], ['soccer/esp.1', 'La Liga', 'soccer', /^la liga$/],
   ['soccer/uefa.champions', 'UCL', 'soccer', /champions league/], ['basketball/mens-college-basketball', 'NCAAB', 'basketball', /^(mens )?college basketball$|^ncaab$/], ['basketball/wnba', 'WNBA', 'basketball', /^wnba$/],
 ].map(([path, name, sport, is]) => ({ path, name, sport, is }));
-const board = (l, q = '') => `https://site.api.espn.com/apis/site/v2/sports/${l.path}/scoreboard${q}`;
+// Without a group, college scoreboards list only games with a ranked team, which leaves out most bowls.
+const GROUP = { 'football/college-football': 'groups=80', 'basketball/mens-college-basketball': 'groups=50' };
+const board = (l, q = '') => { const g = GROUP[l.path], all = [q.replace(/^\?/, ''), g && `${g}&limit=200`].filter(Boolean).join('&'); return `https://site.api.espn.com/apis/site/v2/sports/${l.path}/scoreboard${all ? '?' + all : ''}`; };
 
 function game(e, l) {
   const c = e?.competitions?.[0], side = (w) => c?.competitors?.find((x) => x.homeAway === w), h = side('home'), a = side('away'), st = (c?.status || e?.status)?.type;
@@ -31,8 +33,9 @@ function game(e, l) {
   const note = (c.notes || []).map((n) => n.headline).filter(Boolean)[0] || '', H = t(h), A = t(a), top = Math.max(H.rank < 26 ? 26 - H.rank : 0, 0) + Math.max(A.rank < 26 ? 26 - A.rank : 0, 0);
   const tv = [...new Set([...(c.broadcasts || []).flatMap((b) => b.names || []), ...(c.geoBroadcasts || []).filter((b) => b.market?.type === 'National').map((b) => b.media?.shortName)].filter(Boolean))];
   let big = 3; if (tv.some((n) => /abc|espn|fox|nbc|cbs|tnt|prime|peacock|netflix/i.test(n))) big = 4; if (top > 20) big = 6; else if (top > 0) big = Math.max(big, 5);
-  if (/bowl/i.test(note)) big = Math.max(big, 5); if (e.season?.type === 3 && /nfl|nba|nhl|mlb/.test(l.path)) big = 8;
-  if (/playoff|quarterfinal|semifinal|winter classic|stadium series|all.star|christmas/i.test(note)) big = 8; if (/championship|super bowl|world series|stanley cup final|nba finals/i.test(note)) big = 10;
+  if (l.path === 'football/nfl' && tv.some((n) => /abc|espn|nbc|prime|netflix/i.test(n))) big = 7; // the night games everyone watches
+  if (/bowl/i.test(note)) big = 9; if (e.season?.type === 3 && /nfl|nba|nhl|mlb/.test(l.path)) big = 8;
+  if (/winter classic|stadium series|all.star|christmas/i.test(note)) big = 7; if (/playoff|quarterfinal|semifinal/i.test(note)) big = l.sport === 'football' ? 10 : 8; if (/championship|super bowl|world series|stanley cup final|nba finals/i.test(note)) big = 10;
   return { id: e.id, l, home: H, away: A, note, tv, big, state: st.state === 'in' ? 'live' : st.state === 'post' ? 'final' : 'soon', off: /postponed|canceled|cancelled/i.test(st.name || ''), status: st.shortDetail || st.detail || '', start: e.date, at: Date.parse(e.date), url: e.links?.find((x) => /^https:/.test(x.href))?.href || '' };
 }
 // A follow is a league ("NFL") or a team ("BYU Football": the sport narrows it down).
@@ -65,7 +68,8 @@ async function sports(teams) {
   if (!ok) throw new Error('sports unreachable');
   return { mine: out, want };
 }
-const famous = (n) => /(winter classic|stadium series|super bowl|[a-z'&. -]+ bowl|world series|stanley cup final|nba finals)/i.exec(n || '')?.[1]?.replace(/^.*?(?:at the|at|:|-) /i, '').trim() || '';
+// The name fans use, without the sponsor: "Kinder's Texas Bowl" is the Texas Bowl.
+const famous = (n) => /(winter classic|stadium series|super bowl|(?:las vegas|new mexico|new orleans|fort worth|armed forces|first responder|(?:[a-z-]+)) bowl|world series|stanley cup final|nba finals)/i.exec(n || '')?.[1] || '';
 const asEvent = (g) => { const f = famous(g.note); return { kind: 'event', title: `${g.away.short} vs ${g.home.short}${f && f.length < 24 ? ' ' + f : ''}`, name: g.note || g.l.name, start: g.start, channel: g.tv.join(', '), url: '', sport: g.l.sport, colors: [g.away.color, g.home.color], big: Math.min(10, g.big + (g.own ? 1 : 0)) }; };
 
 async function scores(k) {
@@ -146,7 +150,8 @@ async function episodes(k, before) {
 async function event(k, before) {
   const now = Date.now(), [g, e] = await Promise.allSettled([sports(k.teams), episodes(k, before)]);
   if (g.status === 'rejected' && !e.value?.length) throw g.reason; // keep the last answer, don't replace it with nothing
-  return { events: [...(g.value?.mine || []).filter((x) => x.state !== 'final' && x.at < now + 2 * DAY).map(asEvent).sort((a, b) => b.big - a.big).slice(0, 3), ...(e.value || [])] };
+  const today = new Date().toDateString(), later = (x) => (new Date(x.start).toDateString() === today || Date.parse(x.start) < now ? 0 : 1);
+  return { events: [...(g.value?.mine || []).filter((x) => x.state !== 'final' && x.at < now + 2 * DAY).map(asEvent).sort((a, b) => later(a) - later(b) || b.big - a.big || Date.parse(a.start) - Date.parse(b.start)).slice(0, 5), ...(e.value || [])] };
 }
 /** The biggest thing to watch today: a big game or a new episode, never an article. */
 const main = event;

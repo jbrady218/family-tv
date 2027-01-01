@@ -114,6 +114,8 @@ button.show{border:3px dashed #ffffffb0!important;font-family:inherit}
 .it .w input{font-size:1em;min-height:0;height:2em;margin-top:.3em}.it .again{font-size:.9em!important;min-height:0;padding:.3em .8em}
 .it .frame{padding:0!important;aspect-ratio:auto}
 .show .badge.live{background:#c8102e;color:#fff}
+/* What the remote is on, always drawn outside the box so nothing hides it. */
+.it:focus-within{z-index:3}.event .lead:focus-visible{outline:none}.it .w.event:has(.lead:focus-visible){outline:6px solid var(--hot);outline-offset:4px}.it .games a:focus-visible{outline:4px solid var(--hot);outline-offset:-4px}.tick .g:focus-visible,.tick button:focus-visible{outline:4px solid var(--hot);outline-offset:-4px}
 .none .it .w{padding:.3em .4em!important}
 .tight .event .pic{aspect-ratio:16/5}
 .w.txt{font-size:max(19px,2.2cqw);font-weight:700;white-space:pre-line}
