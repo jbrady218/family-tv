@@ -151,7 +151,7 @@ async function event(k, before) {
   const now = Date.now(), [g, e] = await Promise.allSettled([sports(k.teams), episodes(k, before)]);
   if (g.status === 'rejected' && !e.value?.length) throw g.reason; // keep the last answer, don't replace it with nothing
   const today = new Date().toDateString(), later = (x) => (new Date(x.start).toDateString() === today || Date.parse(x.start) < now ? 0 : 1);
-  return { events: [...(g.value?.mine || []).filter((x) => x.state !== 'final' && x.at < now + 2 * DAY).map(asEvent).sort((a, b) => later(a) - later(b) || b.big - a.big || Date.parse(a.start) - Date.parse(b.start)).slice(0, 5), ...(e.value || [])] };
+  return { events: [...(g.value?.mine || []).filter((x) => x.state !== 'final' && x.at < now + 2 * DAY).map(asEvent).sort((a, b) => later(a) - later(b) || b.big - a.big || Date.parse(a.start) - Date.parse(b.start)).slice(0, 8), ...(e.value || [])] };
 }
 /** The biggest thing to watch today: a big game or a new episode, never an article. */
 const main = event;

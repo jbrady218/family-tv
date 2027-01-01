@@ -115,6 +115,7 @@ button.show{border:3px dashed #ffffffb0!important;font-family:inherit}
 .it .frame{padding:0!important;aspect-ratio:auto}
 .show .badge.live{background:#c8102e;color:#fff}
 .event.keep b small{display:block;font-size:.5em;font-weight:600;opacity:.85}
+.event .dots{position:absolute;right:.9em;bottom:.8em;z-index:1;display:flex;gap:.4em;font-size:calc(11*var(--u,1px))}.event .dots u{width:.8em;height:.8em;border-radius:50%;background:#fff6}.event .dots .at{background:#fff;width:2em;border-radius:1em}.event .next{position:absolute;right:.7em;top:.6em;z-index:1;font:700 calc(15*var(--u,1px))/1 Inter,Arial,sans-serif;background:#000a;color:#fff;border-radius:2em;padding:.5em .8em}
 /* What the remote is on, always drawn outside the box so nothing hides it. */
 .it:focus-within{z-index:3}.event .lead:focus-visible{outline:none}.it .w.event:has(.lead:focus-visible){outline:6px solid var(--hot);outline-offset:4px}.it .games a:focus-visible{outline:4px solid var(--hot);outline-offset:-4px}.tick .g:focus-visible,.tick button:focus-visible{outline:4px solid var(--hot);outline-offset:-4px}
 .none .it .w{padding:.3em .4em!important}
@@ -414,12 +415,15 @@ const isNews=e=>e.kind==='news';
 function mainList(k){const now=Date.now(),old=e=>Date.parse(e.start)<now&&new Date(e.start).toDateString()!==stamp(),going=e=>e&&Date.parse(e.start)>now-(isNews(e)||ep(e)?2.5*DAY:4*36e5),c=got(k,'main');
  if(!c)return null;const day=e=>new Date(e.start).toDateString()===stamp()||(!isNews(e)&&!ep(e)&&Date.parse(e.start)<now)?0:old(e)?1:2,l=c.v.events.filter(going).sort((a,b)=>day(a)-day(b)||bigOf(b)-bigOf(a)||Date.parse(a.start)-Date.parse(b.start));
  return l.length?l:(bigList(k)||[]).filter(e=>!(onTile(k,e)&&Date.parse(e.start)<=now))}
-function eventHTML(k){if(!likes(k))return noLikes;const l=mainList(k);if(!l)return wait1(k,'main','the biggest thing today');if(!l.length)return'<div class="w txt">Nothing big right now</div>';
+// Left and right on the big box go through the biggest things, one at a time.
+let bigAt=0;const bigTurn=k=>{const seenT=new Set();return(mainList(k)||[]).filter(e=>{const t=String(e.title).toLowerCase();return!seenT.has(t)&&seenT.add(t)}).slice(0,8)};
+const whenOf=e=>{const d=new Date(e.start);if(d<=Date.now())return ep(e)?'New':'On now';const t=d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});return d.toDateString()===stamp()?t:d.toLocaleDateString([],{weekday:'short'})+' '+t};
+function eventHTML(k){if(!likes(k))return noLikes;const l=mainList(k)&&bigTurn(k);if(!l)return wait1(k,'main','the biggest thing today');if(!l.length)return'<div class="w txt">Nothing big right now</div>';
  const mine=e=>ep(e)&&k.shows.find(x=>{const p=x.name.toLowerCase(),q=String(e.title).toLowerCase();return p.length>3&&(q.includes(p)||p.includes(q))});
  const link=e=>web(mine(e)?.url)||(isNews(e)?seen(e.url):watch(k,e));
  const row=(e,i,cls,x)=>{const u=link(e);return u?`<a class="${cls}" href="${esc(u)}" target="_blank" rel="noopener" data-open="event${i}">${x}</a>`:`<div style="padding:0" class="${cls}">${x}</div>`};
- const e=l[0],pic=mine(e)?.pic?ph(mine(e),'pic'):k.eventPic?ph(k,'eventPic'):eventArt(e);
- return`<div class="w event">${row(e,0,'lead',`<span class="pic">${pic}</span><b>${esc(e.title)}</b>`)}</div>`}
+ bigAt=Math.min(bigAt,l.length-1);const e=l[bigAt],pic=mine(e)?.pic?ph(mine(e),'pic'):k.eventPic?ph(k,'eventPic'):eventArt(e);
+ return`<div class="w event">${row(e,0,'lead',`<span class="pic">${pic}</span>${l.length>1?`<i class="dots" aria-hidden="true">${l.map((_,i)=>`<u${i===bigAt?' class="at"':''}></u>`).join('')}</i><i class="next" aria-hidden="true">${esc(whenOf(e))}</i>`:''}<b>${esc(e.title)}</b>`)}</div>`}
 // The last show this person opened from their screen, to pick up again. The app itself remembers the spot.
 function resumeHTML(k){const l=window.FAMILY_TV_LAST?.[slug(k)],x=l&&k.shows.find(s=>s.url===l);if(!x)return'<div class="w txt">The last show you open will be here</div>';
  return`<div class="w event keep"><a class="lead" href="${esc(web(x.url))}" target="_blank" rel="noopener" data-open="resume" aria-label="Keep watching ${esc(x.name)}"><span class="pic">${x.pic?ph(x,'pic'):eventArt({sport:'show',colors:[x.c,'#14171c']})}</span><b><small>Keep watching</small>${esc(x.name)}</b></a></div>`}
@@ -550,7 +554,7 @@ addEventListener('pointerdown',()=>want='',true);
 function show(v){view=v;if(v==='pick'){opened.clear();if(!want)setHash('')}menu=false;$('set').hidden=v!=='set';$('live').hidden=v==='set';$('toast').hidden=true;scrollTo(0,0);
  if(v==='pick')cur=null;
  if(v==='set'){draw();if(tab>=0)need(S.kids[tab]);return}
- if(v==='home'){setHash(slug(cur));need(cur);match(cur);try{localStorage.setItem('kidstv-last',cur.name)}catch{}}
+ if(v==='home'){bigAt=0;setHash(slug(cur));need(cur);match(cur);try{localStorage.setItem('kidstv-last',cur.name)}catch{}}
  $('live').innerHTML=v==='pick'?pickHTML():homeHTML(cur);fitLive();
  ($('live').querySelector('.it a,.it button,.mid a,.mid button')||$('live').querySelector('button,a'))?.focus({preventScroll:true})}
 
@@ -783,6 +787,7 @@ addEventListener('keydown',e=>{
  e.preventDefault();
  const root=dlg?$('picdlg'):!$('add').hidden?$('add'):!$('setup').hidden?$('setup'):pin?$('pin'):view==='set'?$('set'):$('live'),all=[...root.querySelectorAll('button,input,a,textarea,.crop,.drop')].filter(x=>!x.closest('[inert],#mini,[hidden]'));
  const o=document.activeElement;if(!all.includes(o))return all[0]?.focus();
+ if(view==='home'&&d[0]&&o.dataset.open==='event0'){const n=bigTurn(cur).length,to=bigAt+d[0];if(to>=0&&to<n){bigAt=to;const s=o.closest('[data-slot]');s.innerHTML=eventHTML(cur);return s.querySelector('.lead')?.focus({preventScroll:true})}}
  const mid=x=>{const r=x.getBoundingClientRect();return[r.left+r.width/2,r.top+r.height/2]},[x,y]=mid(o);
  let best,score=1/0;
  for(const b of all){if(b===o)continue;const[p,q]=mid(b),f=(p-x)*d[0]+(q-y)*d[1],s=Math.abs((p-x)*d[1])+Math.abs((q-y)*d[0]);if(f<8)continue;const v=f+s*(d[0]?4:1.2);if(v<score){score=v;best=b}}

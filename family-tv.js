@@ -25,7 +25,8 @@ fs.mkdirSync(path.join(DATA, 'photos'), { recursive: true, mode: 0o700 });
 const SAVED = path.join(DATA, 'tv.json');
 const PORT = Number(process.env.FAMILY_TV_PORT || 8787);
 const TV_PORT = Number(process.env.FAMILY_TV_API_PORT || 7345);
-const say = (t) => console.log(t);
+const trouble = []; // the last few things that went wrong, shown on the phone page
+const say = (t) => { console.log(t); if (/^\(/.test(t)) { trouble.push(`${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} ${t}`); if (trouble.length > 6) trouble.shift(); } };
 const read = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return {}; } };
 const save = (o) => fs.writeFileSync(SAVED, JSON.stringify(o, null, 2), { mode: 0o600 });
 
@@ -101,6 +102,10 @@ if (!docs['design/current']) { // the first time: a design carried over from an 
 if (docs['design/info'] && docs['design/info'].rules !== 2) { // headlines saved under the old, sloppy rules
   const info = JSON.parse(docs['design/info'].json || '{}'); for (const k of Object.keys(info)) if (/^(n\d:|m\d:|p:main:|p:more:)/.test(k)) delete info[k];
   docs['design/info'] = { json: JSON.stringify(info), at: Date.now(), rules: 2 };
+}
+{ // Keep watching is new: put it on the screen of everyone who has shows, once. They can take it off.
+  const c = docs['design/current'], d = c && JSON.parse(c.json), who = d?.kids?.filter((k) => k.shows?.length && !k.hadKeep) || [];
+  if (who.length) { for (const k of who) { k.hadKeep = true; if (!(k.widgets ||= []).includes('resume')) k.widgets.push('resume'); } docs['design/current'] = { json: JSON.stringify(d), at: Date.now() }; }
 }
 const PATHS = /^(design\/(current|info)|adds\/[\w-]{1,40})$/;
 const listeners = new Set();
@@ -250,7 +255,7 @@ async function main() {
         if (body.op === 'set' && body.value && typeof body.value === 'object') { if (p === 'design/current') { if (!Array.isArray(JSON.parse(body.value.json).kids)) return json(400, { error: 'Not a design' }); say('Saved a change. The TV is updating.'); } put(p, body.value); return json(200, {}); }
         return json(400, { error: 'Unknown' });
       }
-      if (pathname === '/pictures') return json(200, await pictures(String(body.name || '').slice(0, 80)).catch(() => ({ pictures: [], error: 'Could not look for photos right now.' })));
+      if (pathname === '/pictures') return json(200, await pictures(String(body.name || '').slice(0, 80)).catch((e) => say(`(Photos: ${e.message})`) || ({ pictures: [], error: 'Could not look for photos right now.' })));
       if (pathname === '/picture') { // the one they chose, in full size
         if (!PICTURE.test(String(body.url))) return json(400, { error: 'Not a picture' });
         const r = await fetch(body.url, { signal: AbortSignal.timeout(20000) }); if (!r.ok || !/^image\//.test(r.headers.get('content-type') || '')) return json(502, { error: 'That picture would not load' });
@@ -268,7 +273,7 @@ async function main() {
         const a = isHome(onNow) ? null : onNow, named = [...new Map(APPS.filter(([, x]) => x.launch).map((x) => [x[1].name, x])).values()];
         const d0 = a && domainOf(a), hit = pathname === '/add' ? named.find(([, x]) => x.name === body.app) : APPS.find(([x]) => x === d0);
         const d = JSON.parse(docs['design/current']?.json || '{"kids":[]}');
-        if (pathname === '/now') return json(200, { open: !!a, app: hit?.[1].name || '', apps: named.map(([, x]) => x.name), raw: onNow ? `${onNow.nameSpace}/${onNow.appId}/${onNow.message || '-'}`.slice(0, 160) : watch.tvState, people: d.kids.map((k) => k.name), last: d.kids.find((k) => 'p-' + (k.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'x') === who)?.name || '' });
+        if (pathname === '/now') return json(200, { version: VERSION.slice(0, 7), trouble, open: !!a, app: hit?.[1].name || '', apps: named.map(([, x]) => x.name), raw: onNow ? `${onNow.nameSpace}/${onNow.appId}/${onNow.message || '-'}`.slice(0, 160) : watch.tvState, people: d.kids.map((k) => k.name), last: d.kids.find((k) => 'p-' + (k.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'x') === who)?.name || '' });
         const name = String(body.name || '').trim().slice(0, 40), k = d.kids.find((x) => x.name === body.who);
         if (!name || !k || !hit) return json(400, { error: 'Could not save that' });
         k.shows ||= [];
