@@ -446,7 +446,7 @@ async function main() {
         return json(200, res);
       }
       if (pathname === '/who') { who = /^p-[a-z0-9-]{1,60}$/.test(body.who) ? body.who : ''; return json(200, {}); }
-      if (pathname === '/hello') { if (!seen) say(`\nYour home screen is on the TV. (${/Chrome\/\d+/.exec(body.ua)?.[0] || body.ua}, ${body.w}x${body.h}${body.errors?.length ? ', problem: ' + body.errors[0] : ''})\n\nTo change anyone's screen, open this on your phone or laptop, on the same Wi-Fi:\n\n    ${site}\n\nLeave this window open and the laptop awake. To stop, press Control and C.\n`); seen = Date.now(); return json(200, {}); }
+      if (pathname === '/hello') { picking++; /* back on our screen: stop pressing buttons meant for an app */ if (!seen) say(`\nYour home screen is on the TV. (${/Chrome\/\d+/.exec(body.ua)?.[0] || body.ua}, ${body.w}x${body.h}${body.errors?.length ? ', problem: ' + body.errors[0] : ''})\n\nTo change anyone's screen, open this on your phone or laptop, on the same Wi-Fi:\n\n    ${site}\n\nLeave this window open and the laptop awake. To stop, press Control and C.\n`); seen = Date.now(); return json(200, {}); }
       if (pathname === '/open') { let msg; try { msg = await open(body); } catch (e) { say(`(${e.message})`); msg = 'The TV did not open that. Try again.'; } return json(200, { say: msg }); }
       send(404, 'text/plain', 'Not found');
     } catch (e) { say(`(Problem with ${req.url}: ${e.message})`); if (!res.headersSent) json(400, { error: `Something went wrong: ${e.message}` }); }

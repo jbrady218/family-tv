@@ -655,10 +655,14 @@ function behind(){const o=view==='pick'?S.main:view==='home'?cur:null,el=$('behi
 let small=null;
 function behindMini(){const s=$('mini').querySelector('.bg.move');if(!s)return;const o=obj(),st=skyNow(o),key=moveKey(o,st);if(small?.key!==key){small=moving(o.bg,st);small.key=key}s.append(small);small.wake?.()}
 setInterval(()=>behind(),30000);
-function show(v){view=v;if(v==='pick'){opened.clear();if(!want)setHash('')}menu=false;$('set').hidden=v!=='set';$('live').hidden=v==='set';$('toast').hidden=true;scrollTo(0,0);
+// One press of OK picks a person. A held button, or a second press the TV adds by itself, must not also open the first thing on their screen.
+let cameHome=0;
+addEventListener('keydown',e=>{if(e.key==='Enter'&&window.FAMILY_TV_SCREEN&&view==='home'&&(e.repeat||Date.now()-cameHome<900)){e.preventDefault();e.stopImmediatePropagation();cameHome=Math.max(cameHome,Date.now()-500)}},true);
+addEventListener('click',e=>{if(window.FAMILY_TV_SCREEN&&view==='home'&&Date.now()-cameHome<900){e.preventDefault();e.stopImmediatePropagation()}},true);
+function show(v){const was=view;view=v;if(v==='pick'){opened.clear();if(!want)setHash('')}menu=false;$('set').hidden=v!=='set';$('live').hidden=v==='set';$('toast').hidden=true;scrollTo(0,0);
  if(v==='pick')cur=null;
  if(v==='set'){behind();draw();if(tab>=0)need(S.kids[tab]);return}
- if(v==='home'){bigAt=0;setHash(slug(cur));need(cur);match(cur);try{localStorage.setItem('kidstv-last',cur.name)}catch{}}
+ if(v==='home'){if(was!=='home')cameHome=Date.now();bigAt=0;setHash(slug(cur));need(cur);match(cur);try{localStorage.setItem('kidstv-last',cur.name)}catch{}}
  $('live').innerHTML=v==='pick'?pickHTML():homeHTML(cur);fitLive();
  ($('live').querySelector('.it a,.it button,.mid a,.mid button')||$('live').querySelector('button,a'))?.focus({preventScroll:true})}
 
