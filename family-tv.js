@@ -13,7 +13,8 @@ import { promisify } from 'node:util';
 import { SmartCast } from './lib/smartcast.js';
 import { AirPlay } from './lib/airplay.js';
 import { Takeover } from './lib/takeover.js';
-import { KINDS, PICTURE, find, pictures } from './live.js';
+import { KINDS, PICTURE, cast, channel, channelId, find, newestVideo, pictures } from './live.js';
+import { CATALOG, CHANNELS, LEAGUE_TEAMS } from './catalog.js';
 import qrcode from './lib/qrcode.cjs';
 
 /** The page's address as a code to scan. */
@@ -250,6 +251,7 @@ function page(tv, site) {
   const js = (v) => JSON.stringify(v).replace(/</g, '\\u003c'), d = docs['design/current'], info = docs['design/info'];
   const design = d && js(JSON.stringify({ ...JSON.parse(d.json), at: d.at }));
   const head = `${tv ? '<style>[data-do=grown],[data-do=full],[data-do=edit],[data-do=plus]{display:none!important}</style>' : ''}<script>
+${tv ? '' : `window.FAMILY_TV_LISTS=${js({ shows: CATALOG, channels: CHANNELS, teams: LEAGUE_TEAMS, at: Object.fromEntries(Object.keys(CATALOG).map((n) => [n, APPS.find(([, x]) => x.name === n)?.[0] || ''])) })};`}
 ${tv ? `window.FAMILY_TV_SCREEN=1;window.FAMILY_TV_QR=${js(qr(site))};window.FAMILY_TV_SITE=${js(site)};${who ? `try{location.replace('#${who}')}catch(e){}` : ''}` : ''}
 window.FAMILY_TV_V=${js(VERSION)};window.FAMILY_TV_LAST=${js(lastShow)};window.FAMILY_TV_PLAIN=${js(Object.fromEntries(Object.values(lastShow).filter((u) => !linkFor(u)).map((u) => [u, appFor(u)?.name || 'the app'])))};
 ${d ? `try{var old=JSON.parse(localStorage['kidstv-1']||'null');if(${tv ? 'true||' : ''}!old||!old.dirty&&(old.at||0)<=${d.at})localStorage['kidstv-1']=${design};localStorage['kidstv-info']=${js(info?.json || '{}')}}catch(e){}` : ''}
@@ -257,7 +259,7 @@ ${fs.readFileSync(path.join(HERE, 'shim.js'), 'utf8')}</script>`;
   let html = fs.readFileSync(path.join(HERE, 'page.html'), 'utf8');
   const swap = (a, b) => { if (!html.includes(a)) throw new Error('page.html does not match this program'); html = html.replace(a, () => b); };
   swap('<head>', '<head>' + head);
-  swap('ask.json(ASK[w](k),{', "ask.json('',{what:w,person:{name:k.name,teams:k.teams,follow:k.follow,city:k.city,shows:k.shows.map(x=>({name:x.name}))},");
+  swap('ask.json(ASK[w](k),{', "ask.json('',{what:w,person:{name:k.name,teams:k.teams,follow:k.follow,city:k.city,shows:k.shows.map(x=>/youtube\\.com\\/channel\\//.test(x.url)?{name:x.name,url:x.url}:{name:x.name})},");
   swap("If you found none, reply {\"name\":\"\",\"url\":\"\"}.`,{", "`,{what:'find',name:n,");
   swap('({weather:3,event:4,games:6,scores:.5,shows:8,more:4,main:3})', '({weather:.2,event:.25,games:.5,scores:.016,shows:6,more:1,main:.25})'); // hours; these are free, so look often
   swap("setInterval(()=>{if(view!=='home')return;", "setInterval(()=>{if(view!=='home')return;if(Date.now()%120000<15000)for(const q in bad)delete bad[q];if(!menu)need(cur);");
@@ -332,7 +334,9 @@ async function main() {
     watch.appLaunching();
     const to = linkFor(u); if (to) sent = toShow(to).message;
     opened = a && !to ? { domain: APPS.find(([, x]) => x === a)?.[0], at: Date.now() } : null;
-    await (to ? tv.launch(toShow(to)) : a ? tv.launch(a.launch) : tv.launchPage(u));
+    let play = null; // a channel's button: hand YouTube the newest video, or just open YouTube if that can't be found quickly
+    if (a && channelId(u)) { const v = await Promise.race([newestVideo(channelId(u)).catch(() => null), nap(4000)]); if (v) { sent = `v=${v.id}`; play = { ...a.launch, message: sent }; opened = null; } }
+    await (to ? tv.launch(toShow(to)) : play ? tv.launch(play) : a ? tv.launch(a.launch) : tv.launchPage(u));
     picking++; if (a && (as || (who && !lately))) pickProfile(a.name, as || who).catch((e) => say(`(Profile: ${e.message})`));
     return '';
   };
@@ -371,6 +375,8 @@ async function main() {
         const r = await fetch(body.url, { signal: AbortSignal.timeout(20000) }); if (!r.ok || !/^image\//.test(r.headers.get('content-type') || '')) return json(502, { error: 'That picture would not load' });
         const pic = Buffer.from(await r.arrayBuffer()); res.writeHead(200, { 'Content-Type': r.headers.get('content-type') }); return res.end(pic);
       }
+      if (pathname === '/cast') return json(200, await cast({ name: String(body.name || '').slice(0, 80), season: body.season, number: body.number }).catch((e) => say(`(Who's in this: ${e.message})`) || ({ error: 'Could not find the actors for this one.' })));
+      if (pathname === '/channel') return json(200, await channel(String(body.name || '').slice(0, 200)).catch((e) => ({ error: e.near?.length ? 'No exact match. Is it one of these?' : 'Could not find that channel. Paste its link from YouTube instead.', near: e.near || [] })));
       if (pathname === '/look') {
         try {
           if (body.what === 'find') return json(200, await find(String(body.name).slice(0, 80)));

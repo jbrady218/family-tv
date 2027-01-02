@@ -10,6 +10,7 @@
     collection: function (p) { return { onSnapshot: function (cb, bad) { return watch(p, true, cb, bad); } }; }
   };
   var sample = { limits: function () { return Promise.resolve({ webSearch: true }); }, json: function (_, o) { return ask('/look', { what: o.what, person: o.person, name: o.name }); } };
+  window.FAMILY_ASK = ask;
   window.claude = { use: function (n) { return Promise.resolve(n === 'db' ? db : n === 'sample' ? sample : n === 'assets' ? { upload: function (b) { return ask('/photo', b, 'image/jpeg'); } } : null); } };
   var es = new EventSource('/changes');
   es.onmessage = function (e) { if (e.data.indexOf('v:') === 0) { if (e.data.slice(2) !== window.FAMILY_TV_V && (window.FAMILY_TV_SCREEN || !document.querySelector('#set:not([hidden])'))) location.reload(); return; } watchers.forEach(function (w) { if (e.data.indexOf(w[0]) === 0) w[1](); }); };

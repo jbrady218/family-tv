@@ -1,4 +1,5 @@
 // Scores, games, weather, show times and headlines, looked up by this computer. No accounts, no Claude.
+import { F1 } from './catalog.js';
 const DAY = 864e5;
 const cache = new Map();
 async function get(url, ms, as = 'json') {
@@ -21,9 +22,10 @@ const LEAGUES = [
   ['basketball/nba', 'NBA', 'basketball', /^nba$/], ['hockey/nhl', 'NHL', 'hockey', /^nhl$/], ['baseball/mlb', 'MLB', 'baseball', /^mlb$/],
   ['soccer/eng.1', 'EPL', 'soccer', /^(english )?premier league$|^epl$/], ['soccer/usa.1', 'MLS', 'soccer', /^mls$|^major league soccer$/], ['soccer/esp.1', 'La Liga', 'soccer', /^la liga$/],
   ['soccer/uefa.champions', 'UCL', 'soccer', /champions league/], ['basketball/mens-college-basketball', 'NCAAB', 'basketball', /^(mens )?college basketball$|^ncaab$/], ['basketball/wnba', 'WNBA', 'basketball', /^wnba$/],
-].map(([path, name, sport, is]) => ({ path, name, sport, is }));
+  ['basketball/womens-college-basketball', 'NCAAW', 'basketball', /^womens? s? ?college basketball$/, true], // extra: only when that league itself is followed
+].map(([path, name, sport, is, extra]) => ({ path, name, sport, is, extra }));
 // Without a group, college scoreboards list only games with a ranked team, which leaves out most bowls.
-const GROUP = { 'football/college-football': 'groups=80', 'basketball/mens-college-basketball': 'groups=50' };
+const GROUP = { 'football/college-football': 'groups=80', 'basketball/mens-college-basketball': 'groups=50', 'basketball/womens-college-basketball': 'groups=50' };
 const board = (l, q = '') => { const g = GROUP[l.path], all = [q.replace(/^\?/, ''), g && `${g}&limit=200`].filter(Boolean).join('&'); return `https://site.api.espn.com/apis/site/v2/sports/${l.path}/scoreboard${all ? '?' + all : ''}`; };
 
 function game(e, l) {
@@ -39,7 +41,8 @@ function game(e, l) {
   return { id: e.id, l, home: H, away: A, note, tv, big, state: st.state === 'in' ? 'live' : st.state === 'post' ? 'final' : 'soon', off: /postponed|canceled|cancelled/i.test(st.name || ''), status: st.shortDetail || st.detail || '', start: e.date, at: Date.parse(e.date), url: e.links?.find((x) => /^https:/.test(x.href))?.href || '' };
 }
 // A follow is a league ("NFL") or a team ("BYU Football": the sport narrows it down).
-const parse = (teams) => (teams || []).map((raw) => { const n = norm(raw), l = LEAGUES.find((x) => x.is.test(n)); if (l) return { league: l }; const sport = /\b(football|basketball|baseball|hockey|soccer)\b/.exec(n)?.[1]; return { team: n.replace(/\b(football|basketball|baseball|hockey|soccer|mens|womens)\b/g, ' ').replace(/\s+/g, ' ').trim() || n, sport }; });
+const isF1 = (t) => /\((f1|formula 1)\)\s*$|^\s*(f1|formula (1|one))\s*$/i.test(t);
+const parse = (teams) => (teams || []).filter((t) => !isF1(t)).map((raw) => { const n = norm(raw), l = LEAGUES.find((x) => x.is.test(n)); if (l) return { league: l }; const sport = /\b(football|basketball|baseball|hockey|soccer)\b/.exec(n)?.[1]; return { team: n.replace(/\b(football|basketball|baseball|hockey|soccer|mens|womens)\b/g, ' ').replace(/\s+/g, ' ').trim() || n, sport }; });
 const plays = (g, f) => !!f.team && (!f.sport || f.sport === g.l.sport) && [g.home, g.away].some((t) => t.names.includes(f.team));
 const wide = new Map(); // league -> { at, games, used }
 const local = (t) => { const d = new Date(t); return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`; };
@@ -55,7 +58,7 @@ async function league(l) { // one request a day of games; days gone by are kept,
 }
 async function sports(teams) {
   const want = parse(teams); if (!want.length) return { mine: [], want };
-  const byTeam = want.some((f) => f.team), sel = LEAGUES.filter((l) => byTeam || want.some((f) => f.league === l)), out = []; let ok = 0;
+  const byTeam = want.some((f) => f.team), sel = LEAGUES.filter((l) => (byTeam && !l.extra) || want.some((f) => f.league === l)), out = []; let ok = 0;
   await Promise.all(sel.map(async (l) => {
     let games; try { games = await league(l); ok++; } catch { return; }
     const rel = (g) => want.some((f) => f.league === l || plays(g, f)), now = Date.now();
@@ -72,17 +75,84 @@ async function sports(teams) {
 const famous = (n) => /(winter classic|stadium series|super bowl|(?:las vegas|new mexico|new orleans|fort worth|armed forces|first responder|(?:[a-z-]+)) bowl|world series|stanley cup final|nba finals)/i.exec(n || '')?.[1] || '';
 const asEvent = (g) => { const f = famous(g.note); return { kind: 'event', title: `${g.away.short} vs ${g.home.short}${f && f.length < 24 ? ' ' + f : ''}`, name: g.note || g.l.name, start: g.start, channel: g.tv.join(', '), url: '', sport: g.l.sport, colors: [g.away.color, g.home.color], big: Math.min(10, g.big + (g.own ? 1 : 0)) }; };
 
+// ----- Formula 1: one race weekend at a time. A follow is the whole sport, a team or a driver.
+const GPS = /(australian|chinese|japanese|bahrain|saudi arabian|miami|emilia.romagna|monaco|barcelona.catalunya|barcelona|spanish|madrid|canadian|austrian|british|belgian|hungarian|dutch|italian|azerbaijan|singapore|united states|mexico city|mexican|s[aã]o paulo|brazilian|las vegas|qatar|abu dhabi|portuguese|turkish) (gp|grand prix)\s*$/i;
+async function race(teams) {
+  const follow = (teams || []).filter(isF1); if (!follow.length) return null;
+  const url = 'https://site.api.espn.com/apis/site/v2/sports/racing/f1/scoreboard', pull = async (ms) => {
+    const now = Date.now(), all = ((await get(url, ms)).events || []).map((e) => ({ e, c: e.competitions?.find((c) => c.type?.abbreviation === 'Race') })).filter((x) => x.c).sort((a, b) => Date.parse(a.c.date) - Date.parse(b.c.date));
+    return all.find((x) => Date.parse(x.c.date) > now - 3 * DAY) || all.at(-1);
+  };
+  let hit = await pull(30 * 60e3); if (!hit) return null;
+  const at = Date.parse(hit.c.date); if (Date.now() > at - 10 * 60e3 && Date.now() < at + 5 * 36e5) hit = await pull(45e3) || hit;
+  const { e, c } = hit, st = c.status?.type || {}, state = st.state === 'in' ? 'live' : st.state === 'post' ? 'final' : 'soon', raw = e.shortName || e.name || 'Grand Prix', g = GPS.exec(raw);
+  const order = state === 'soon' ? [] : [...(c.competitors || [])].filter((x) => x.order > 0).sort((a, b) => a.order - b.order).map((x) => ({ n: x.order, name: x.athlete?.displayName || '' }));
+  const names = follow.map((f) => f.replace(/\s*\([^)]*\)\s*$/, '').trim()), all = names.some((n) => /^(f1|formula)/i.test(n));
+  const drivers = [...new Set(names.flatMap((n) => { const t = F1.find(([x]) => norm(x) === norm(n)); return t ? t.slice(1) : /^(f1|formula)/i.test(n) ? [] : [n]; }))];
+  return { title: g ? g[0].trim().replace(/grand prix/i, 'GP').replace(/^./, (x) => x.toUpperCase()) : raw, start: c.date, at, state, status: st.shortDetail || '', tv: [...new Set((c.broadcasts || []).flatMap((b) => b.names || []))], order, all, drivers, off: /cancel|postpone/i.test(st.name || '') };
+}
+const last1 = (n) => n.split(' ').at(-1), nth = (n) => n + (n % 100 > 10 && n % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+const raceScores = (r) => {
+  if (!r || r.off || (r.state === 'final' && r.at < Date.now() - 7 * DAY)) return [];
+  const one = (home) => ({ league: 'F1', away: r.title, home, awayScore: null, homeScore: null, awayColor: '#e10600', homeColor: '#8b97a8', big: 6, state: r.state, status: r.status, start: r.start, url: '' });
+  const first = r.order[0]?.name, lead = r.state === 'soon' ? r.tv[0] || 'Race' : first ? `${r.state === 'live' ? 'Leading' : 'Winner'}: ${last1(first)}` : 'Race';
+  const mine = r.drivers.map((d) => { const p = r.order.find((x) => norm(x.name) === norm(d)); return p && `${last1(d)}: ${nth(p.n)}`; }).filter(Boolean).slice(0, 4);
+  return [...(r.all || !mine.length ? [lead] : []), ...mine].map(one);
+};
+const raceEvent = (r, days) => (r && !r.off && r.state !== 'final' && r.at < Date.now() + days * DAY ? [{ kind: 'event', title: r.title, name: 'Formula 1', start: r.start, channel: r.tv.join(', '), url: '', sport: 'racing', colors: ['#15151e', '#e10600'], big: 8 }] : []);
+
+// ----- YouTube channels: what they posted last, from each channel's public feed. No sign-in, and nothing about who is watching.
+const CHAN = /^https:\/\/www\.youtube\.com\/channel\/(UC[\w-]{22})$/;
+const channelId = (u) => CHAN.exec(u || '')?.[1] || '';
+async function newest(id, ms = 30 * 60e3) {
+  const x = await get(`https://www.youtube.com/feeds/videos.xml?channel_id=${id}`, ms, 'text');
+  return (x.match(/<entry>[\s\S]*?<\/entry>/g) || []).map((e) => ({ id: tag(e, 'yt:videoId'), title: tag(e, 'title'), at: Date.parse(tag(e, 'published')), short: /\/shorts\//.test(e) })).filter((v) => /^[\w-]{11}$/.test(v.id) && v.at).sort((a, b) => b.at - a.at);
+}
+/** The video to play: the newest full one, or the newest short if that is all there is. */
+const newestVideo = async (id) => { const l = await newest(id); return l.find((v) => !v.short) || l[0]; };
+/** A channel by its name or its link. The name has to match, so a look-alike is never picked quietly. */
+async function channel(text) {
+  const t = String(text).trim(), direct = /youtube\.com\/channel\/(UC[\w-]{22})/.exec(t)?.[1], handle = /youtube\.com\/(@[\w.-]+)/.exec(t)?.[1] || /^@[\w.-]+$/.exec(t)?.[0];
+  const un = (s) => { try { return JSON.parse(`"${s}"`); } catch { return s; } }, made = (id, name) => ({ id, name: name.slice(0, 40), url: `https://www.youtube.com/channel/${id}` });
+  if (direct) return made(direct, tag(await get(`https://www.youtube.com/feeds/videos.xml?channel_id=${direct}`, 36e5, 'text'), 'title') || 'YouTube channel');
+  if (!handle) {
+    const h = await get(`https://www.youtube.com/results?search_query=${encodeURIComponent(t)}&sp=EgIQAg%3D%3D&hl=en`, DAY, 'text');
+    const l = [...h.matchAll(/"channelRenderer":\{"channelId":"(UC[\w-]{22})","title":\{"simpleText":"((?:[^"\\]|\\.)*)"/g)].map((m) => ({ id: m[1], name: un(m[2]) })), flat = (s) => norm(s).replace(/ /g, '');
+    const hit = l.find((x) => flat(x.name) === flat(t)); if (hit) return made(hit.id, hit.name);
+    throw Object.assign(new Error('no such channel'), { near: l.slice(0, 5).map((x) => made(x.id, x.name)) });
+  }
+  const h = await get(`https://www.youtube.com/${handle}?hl=en`, DAY, 'text'), id = /"externalId":"(UC[\w-]{22})"/.exec(h)?.[1] || /<link rel="canonical" href="https:\/\/www\.youtube\.com\/channel\/(UC[\w-]{22})"/.exec(h)?.[1];
+  if (!id) throw new Error('no such channel');
+  return made(id, ent(/<meta property="og:title" content="([^"]+)"/.exec(h)?.[1] || handle));
+}
+async function videos(k) {
+  const l = (k.shows || []).filter((s) => channelId(s.url)).slice(0, 12), now = Date.now();
+  const got = await Promise.allSettled(l.map(async (s) => ({ s, v: await newestVideo(channelId(s.url)) })));
+  return got.filter((r) => r.value?.v?.at > now - 2 * DAY).map(({ value: { s, v } }) => ({ kind: 'episode', video: true, title: `New video: ${s.name}`, name: cut(v.title, 60), start: new Date(v.at).toISOString(), channel: 'YouTube', url: s.url, sport: 'show', colors: ['#2b0a0a', '#c4302b'], big: v.at > now - DAY ? 6 : 4 }));
+}
+
+// ----- Who's in this?
+async function cast({ name, season, number }) {
+  const s0 = await maze(LONG[String(name).toLowerCase()] || name), s = await get(`https://api.tvmaze.com/shows/${s0.id}?embed[]=cast&embed[]=episodes`, DAY);
+  const face = (x) => ({ name: x.person?.name || '', as: x.self ? 'Themselves' : x.character?.name || '', pic: PICTURE.test(x.person?.image?.medium || '') ? x.person.image.medium : '' }), one = (l) => [...new Map((l || []).map(face).filter((x) => x.name).map((x) => [x.name, x])).values()];
+  const eps = (s._embedded?.episodes || []).filter((e) => e.number && !(Date.parse(e.airstamp) > Date.now())), i = Math.max(0, eps.findIndex((e) => e.season === +season && e.number === +number)), e = eps[i];
+  const guests = e ? one(await get(`https://api.tvmaze.com/episodes/${e.id}/guestcast`, DAY).catch(() => [])) : [], at = (x) => (x ? [x.season, x.number] : null), imdb = /^tt\d+$/.exec(s.externals?.imdb || '')?.[0];
+  return { name: s.name, cast: one(s._embedded?.cast).slice(0, 12), guests: guests.slice(0, 12), episode: e ? { season: e.season, number: e.number, name: e.name || '' } : null, before: at(eps[i - 1]), after: at(eps[i + 1]), up: at(eps.find((x) => x.season > (e?.season ?? 0))), down: at(eps.find((x) => x.season === [...new Set(eps.map((y) => y.season))].filter((y) => y < (e?.season ?? 0)).at(-1))), imdb: imdb ? `https://www.imdb.com/title/${imdb}/` : '' };
+}
+
 async function scores(k) {
-  const { mine, want } = await sports(k.teams), now = Date.now(), pick = new Map(), add = (g) => g && pick.set(g.id, g);
+  const [all, r] = await Promise.allSettled([sports(k.teams), race(k.teams)]), f1 = raceScores(r.value); if (all.status === 'rejected' && !f1.length) throw all.reason;
+  const { mine, want } = all.value || { mine: [], want: [] }, now = Date.now(), pick = new Map(), add = (g) => g && pick.set(g.id, g);
   for (const f of want.filter((x) => x.team)) { const m = mine.filter((g) => plays(g, f)).sort((a, b) => a.at - b.at); add(m.filter((g) => g.state === 'final').at(-1)); add(m.find((g) => g.state === 'live')); add(m.find((g) => g.state === 'soon')); }
   const worth = (g) => (g.state === 'live' ? 100 : 40 - Math.abs(now - g.at) / DAY * 8) + g.big * 4 + (g.own ? 12 : 0);
   for (const g of mine.filter((g) => g.at < now + 3 * DAY && g.at > now - 7 * DAY).sort((a, b) => worth(b) - worth(a))) { if (pick.size >= 16) break; add(g); }
-  return { scores: [...pick.values()].map((g) => ({ league: g.l.name, away: g.away.short, home: g.home.short, awayScore: g.state === 'soon' ? null : g.away.score, homeScore: g.state === 'soon' ? null : g.home.score, awayColor: g.away.color, homeColor: g.home.color, big: g.big, state: g.state, status: g.status, start: g.start, url: '' })) };
+  return { scores: [...f1, ...[...pick.values()].map((g) => ({ league: g.l.name, away: g.away.short, home: g.home.short, awayScore: g.state === 'soon' ? null : g.away.score, homeScore: g.state === 'soon' ? null : g.home.score, awayColor: g.away.color, homeColor: g.home.color, big: g.big, state: g.state, status: g.status, start: g.start, url: '' }))] };
 }
 async function games(k) {
-  const { mine } = await sports(k.teams), now = Date.now();
+  const [all, r] = await Promise.allSettled([sports(k.teams), race(k.teams)]), f1 = raceEvent(r.value, 120); if (all.status === 'rejected' && !f1.length) throw all.reason;
+  const mine = all.value?.mine || [], now = Date.now();
   const next = mine.filter((g) => g.state !== 'final' && g.at < now + 7 * DAY).sort((a, b) => (b.own * 3 + b.big) - (a.own * 3 + a.big) || a.at - b.at).slice(0, 4).sort((a, b) => a.at - b.at);
-  return { games: next.map((g) => ({ title: `${g.away.short} at ${g.home.short}`, start: g.start, channel: g.tv.join(', '), url: '', big: g.big })) };
+  return { games: [...next.map((g) => ({ title: `${g.away.short} at ${g.home.short}`, start: g.start, channel: g.tv.join(', '), url: '', big: g.big })), ...f1.map(({ title, start, channel }) => ({ title, start, channel, url: '', big: 8 }))].sort((a, b) => Date.parse(a.start) - Date.parse(b.start)) };
 }
 
 // ----- When shows are on, from TVmaze
@@ -97,8 +167,9 @@ const LONG = { 'the herd': 'The Herd with Colin Cowherd' };
 const shift = (zone) => { try { const d = new Date(), m = (z) => { const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: z, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }).formatToParts(d).map((x) => [x.type, +x.value])); return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) / 6e4; }; return m(undefined) - m(zone); } catch { return 0; } };
 async function shows(k, before) {
   const old = (n) => before?.shows?.find((x) => x?.name === n);
-  return { shows: await Promise.all((k.shows || []).slice(0, 16).map(async ({ name }) => {
+  return { shows: await Promise.all((k.shows || []).slice(0, 16).map(async ({ name, url }) => {
     const none = { name, regular: null, today: 'no', latest: null, next: null, episode: '', channel: '' };
+    if (channelId(url)) return none; // a YouTube channel, not a TV show
     try {
       const s = await maze(LONG[name.toLowerCase()] || name), prev = s._embedded?.previousepisode, next = s._embedded?.nextepisode, now = Date.now(), at = (e) => Date.parse(e?.airstamp);
       const channel = s.network?.name || s.webChannel?.name || '', running = s.status === 'Running', out = { ...none, channel };
@@ -123,7 +194,7 @@ const TRUSTED = /\b(espn|cbs|nbc|fox|abc|yahoo|sports illustrated|athletic|bleac
 const TVISH = /\b(season|episodes?|series|show|sitcom|cast|star|stars|finale|premieres?|trailer|reboot|revival|reunion|spinoff|hbo|netflix|disney|peacock|hulu|paramount|fox|fs1|amazon|streaming)\b/i;
 /** What to search for, and what a headline must say to really be about it. "Friends" alone would match any story about friendship. */
 const topicsOf = (k) => {
-  const teams = (k.teams || []).filter((x) => !LEAGUES.some((l) => l.is.test(norm(x)))).map((t) => { const w = t.replace(/\b(football|basketball|baseball|hockey|soccer)\b/gi, '').trim(), last = w.split(' ').at(-1); return { name: t, q: `"${w}"`, is: (h) => new RegExp(`\\b${last.replace(/[^\w]/g, '.')}\\b`).test(h) }; });
+  const teams = (k.teams || []).filter((x) => !isF1(x) && !LEAGUES.some((l) => l.is.test(norm(x)))).map((t) => { const w = t.replace(/\b(football|basketball|baseball|hockey|soccer)\b/gi, '').trim(), last = w.split(' ').at(-1); return { name: t, q: `"${w}"`, is: (h) => new RegExp(`\\b${last.replace(/[^\w]/g, '.')}\\b`).test(h) }; });
   const shows = wants(k).map((n) => ({ name: n, q: `"${n}" ${LONG[n.toLowerCase()] ? '' : 'TV show'}`, is: (h) => h.includes(n.replace(/ with .*/, '')) && TVISH.test(h.replace(n, '')) }));
   const out = []; for (let i = 0; i < Math.max(teams.length, shows.length); i++) out.push(...[teams[i], shows[i]].filter(Boolean)); return out;
 };
@@ -136,7 +207,7 @@ async function news(topics) {
   if (lists.length && lists.every((l) => l.status === 'rejected')) throw new Error('news unreachable');
   return lists.map((l) => l.value || []).filter((l) => l.length);
 }
-const wants = (k) => [...new Set([...(k.follow || []), ...(k.shows || []).map((s) => LONG[s.name.toLowerCase()] || s.name)].filter(Boolean))];
+const wants = (k) => [...new Set([...(k.follow || []), ...(k.shows || []).filter((s) => !channelId(s.url)).map((s) => LONG[s.name.toLowerCase()] || s.name)].filter(Boolean))];
 const cut = (s, n) => (s.length <= n ? s : s.slice(0, n).replace(/\s+\S*$/, '') + '…');
 async function more(k) { // one from each thing they like, so no topic takes over. Just to read: no links to articles.
   const lists = await news(topicsOf(k)), out = [];
@@ -148,10 +219,10 @@ async function episodes(k, before) {
   return l.filter((s) => !s.regular && (s.latest || s.next)).map((s) => ({ kind: 'episode', title: s.name, name: s.episode, start: s.latest || s.next, channel: s.channel, url: '', sport: 'show', colors: ['#2a1a5e', '#c9a227'], big: Date.parse(s.latest || s.next) > now - DAY ? 6 : 4 }));
 }
 async function event(k, before) {
-  const now = Date.now(), [g, e] = await Promise.allSettled([sports(k.teams), episodes(k, before)]);
-  if (g.status === 'rejected' && !e.value?.length) throw g.reason; // keep the last answer, don't replace it with nothing
+  const now = Date.now(), [g, e, r, v] = await Promise.allSettled([sports(k.teams), episodes(k, before), race(k.teams), videos(k)]), extra = [...raceEvent(r.value, 4), ...(v.value || [])];
+  if (g.status === 'rejected' && !e.value?.length && !extra.length) throw g.reason; // keep the last answer, don't replace it with nothing
   const today = new Date().toDateString(), later = (x) => (new Date(x.start).toDateString() === today || Date.parse(x.start) < now ? 0 : 1);
-  return { events: [...(g.value?.mine || []).filter((x) => x.state !== 'final' && x.at < now + 2 * DAY).map(asEvent).sort((a, b) => later(a) - later(b) || b.big - a.big || Date.parse(a.start) - Date.parse(b.start)).slice(0, 8), ...(e.value || [])] };
+  return { events: [...(g.value?.mine || []).filter((x) => x.state !== 'final' && x.at < now + 2 * DAY).map(asEvent).sort((a, b) => later(a) - later(b) || b.big - a.big || Date.parse(a.start) - Date.parse(b.start)).slice(0, 8), ...(e.value || []), ...extra] };
 }
 /** The biggest thing to watch today: a big game or a new episode, never an article. */
 const main = event;
@@ -185,6 +256,6 @@ async function pictures(name) {
   }));
   return { pictures: sets.flat().slice(0, 12) };
 }
-export { pictures, PICTURE };
+export { pictures, PICTURE, cast, channel, channelId, newestVideo };
 export const KINDS = { scores, games, shows, more, event, main, weather };
 export { find };
