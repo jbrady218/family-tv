@@ -80,6 +80,19 @@ async function findTv(known) {
   found.forEach((f, i) => say(`  ${i + 1}. ${f.model}  (${f.host})`));
   return found[Number(await ask('More than one TV. Type the number of the one you want: ')) - 1]?.host;
 }
+/** The same TV at a new address, like after going from a cable to Wi-Fi. Looks only on the network it was on before, and only at the same model that still knows us. */
+async function moved({ host, model, token }) {
+  const net3 = String(host).split('.').slice(0, 3).join('.'); if (!token || !mine().some((a) => a.startsWith(net3 + '.'))) return null;
+  const spots = Array.from({ length: 254 }, (_, i) => `${net3}.${i + 1}`).filter((h) => h !== host);
+  for (let i = 0; i < spots.length; i += 64) {
+    const part = spots.slice(i, i + 64), open = await Promise.all(part.map((h) => answers(h)));
+    for (const h of part.filter((_, n) => open[n])) {
+      const info = await about(h); if (!info || (info.MODEL_NAME || info.SYSTEM_INFO?.MODEL_NAME || 'Vizio TV') !== model) continue;
+      const t = new SmartCast({ host: h, port: TV_PORT, authToken: token }); try { await t.currentApp(); return h; } catch {} finally { t.close(); }
+    }
+  }
+  return null;
+}
 async function ask(q) { const r = readline.createInterface({ input: process.stdin, output: process.stdout }); try { return (await r.question(q)).trim(); } finally { r.close(); } }
 
 async function pair(host) {
@@ -274,9 +287,14 @@ async function main() {
   if (process.argv.includes('--check')) { page(true, 'http://check/'); page(false, 'http://check/'); if (Object.keys(KINDS).length < 7) throw new Error('missing parts'); return; }
   const had = read(SAVED);
   let host = process.env.FAMILY_TV_HOST || had.host;
-  if (BACKGROUND) { // by itself it only ever talks to the TV you set up, and waits for it. It never searches a network.
+  if (BACKGROUND) { // by itself it only ever talks to the TV you set up, and waits for it. It only looks for that same TV, on that same network.
     if (!had.token || !host) throw new Error('Not set up yet. Run start.sh once.');
-    while (!((await answers(host, 1500)) && (await about(host)))) await nap(10000);
+    for (let n = 0; !((await answers(host, 1500)) && (await about(host))); n++) {
+      if (n === 1 || n === 6 || n % 60 === 30) { const h = await moved({ ...had, host }).catch(() => null); if (h) { say(`The TV has a new address: ${h}`); host = h; continue; } }
+      if (n === 6) fs.rmSync(path.join(DATA, 'tries'), { force: true }); // waiting for the TV is not a failed start
+      if (n % 30 === 3) await update().catch(() => {}); // keep getting fixes while the TV can't be found
+      await nap(10000);
+    }
   } else host = await findTv(host);
   if (!host) throw new Error('No Vizio found. Turn the TV on, stop any AirPlay, make sure this laptop is on the same Wi-Fi, and try again.');
   const info = (await about(host)) || {};
@@ -309,7 +327,6 @@ async function main() {
   // Picks someone's profile in an app by pressing the remote's buttons. The TV can't say what is on
   // its screen, so this waits a set time and counts from the first picture.
   let picking = 0;
-  const nap = (ms) => new Promise((ok) => setTimeout(ok, ms));
   const pickProfile = async (name, person) => {
     const me = ++picking, s = spots[name], n = s?.who?.[person]; if (!n) return;
     await nap(s.wait * 1000);
@@ -441,6 +458,11 @@ async function main() {
   else { watch.awaiting = { screen: 'ours', until: Date.now() + 5000 }; await tv.launchPage(home).catch((e) => say(`(${e.message})`)); }
   watch.start();
   if (BACKGROUND) { setTimeout(() => fs.rmSync(path.join(DATA, 'tries'), { force: true }), 60000); const go = () => update().catch((e) => say(`(No update: ${e.message})`)); setTimeout(go, 5000); setInterval(go, 5 * 60000); }
+  // The TV stopped answering at its address: if it turned up at another one, save that and start again.
+  if (BACKGROUND) { let miss = 0, busy = false; setInterval(async () => {
+    if (busy) return; busy = true;
+    try { if (await answers(host, 1500)) miss = 0; else if (++miss === 2 || miss === 8 || miss % 30 === 0) { const h = await moved({ host, model, token }); if (h) { save({ ...read(SAVED), host: h }); say(`The TV has a new address: ${h}`); process.exit(0); } } } catch {} finally { busy = false; }
+  }, 30000); }
   // New address after changing Wi-Fi: stop, and the Mac starts this again with the right one.
   if (BACKGROUND && !ip.startsWith('127.')) setInterval(() => { const now = mine(); if (now.length && !now.includes(ip)) process.exit(0); }, 30000);
   for (const s of ['SIGINT', 'SIGTERM']) process.once(s, () => { watch.stop(); tv.close(); server.closeAllConnections(); say('\nStopped. The TV is back to normal.'); process.exit(0); });
